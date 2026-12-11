@@ -214,22 +214,20 @@ def run(tasks,jobs,retries,timeout):
 
 def main():
     ap = argparse.ArgumentParser(
-        description="FetchFlow CLI 2.1.1 - 直接输入 URL 或粘贴 curl 命令"
+        description="FetchFlow CLI 2.1.2 - 手动指定下载目录，直接输入 URL 或粘贴 curl 命令"
     )
-    ap.add_argument("-o", "--output-dir", default="downloads")
+    ap.add_argument("-o", "--output-dir", default=None, help="下载目录；不指定时启动后手动输入")
     ap.add_argument("-j", "--jobs", type=int, default=5)
     ap.add_argument("-r", "--retries", type=int, default=3)
     ap.add_argument("--timeout", type=int, default=30)
     ap.add_argument("--manifest", default=".fetchflow-tasks.json")
     ap.add_argument("--resume", action="store_true")
-    ap.add_argument("--version", action="version", version="FetchFlow CLI 2.1.1")
+    ap.add_argument("--version", action="version", version="FetchFlow CLI 2.1.2")
     a = ap.parse_args()
 
     if not 1 <= a.jobs <= 64 or a.retries < 0 or a.timeout <= 0:
         ap.error("jobs 范围 1-64，retries 不得为负，timeout 必须大于 0")
 
-    out = Path(a.output_dir).expanduser().resolve()
-    out.mkdir(parents=True, exist_ok=True)
     manifest = Path(a.manifest).expanduser().resolve()
 
     if a.resume:
@@ -238,7 +236,32 @@ def main():
         tasks = restore(manifest)
         console.print(f"[cyan]恢复 {len(tasks)} 个任务[/cyan]")
     else:
-        console.print("[bold cyan]FetchFlow CLI 2.1.1[/bold cyan]")
+        console.print("[bold cyan]FetchFlow CLI 2.1.2[/bold cyan]")
+        if a.output_dir is None:
+            while True:
+                try:
+                    output_input = console.input("[cyan]请输入下载保存目录：[/cyan]").strip()
+                except (EOFError, KeyboardInterrupt):
+                    console.print("\\n[yellow]已取消输入，未启动下载。[/yellow]")
+                    return
+                output_input = output_input.strip('"').strip("\'").strip()
+                if not output_input:
+                    console.print("[yellow]下载目录不能为空，请重新输入。[/yellow]")
+                    continue
+                try:
+                    out = Path(output_input).expanduser().resolve()
+                    out.mkdir(parents=True, exist_ok=True)
+                    break
+                except OSError as exc:
+                    console.print(f"[red]无法创建下载目录：{exc}[/red]")
+        else:
+            out = Path(a.output_dir).expanduser().resolve()
+            try:
+                out.mkdir(parents=True, exist_ok=True)
+            except OSError as exc:
+                console.print(f"[bold red]无法创建下载目录：{exc}[/bold red]")
+                return
+        console.print(f"[green]下载目录已设置：[/green][bold]{out}[/bold]")
         console.print("直接粘贴下载 URL，或粘贴完整 curl / curl.exe 命令。")
         console.print("支持连续粘贴多条命令；空行不会结束输入。")
         console.print("输入 [bold green]END[/bold green] 开始下载，输入 [bold red]EXIT[/bold red] 取消。")
