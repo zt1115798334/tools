@@ -1,4 +1,4 @@
-# FetchFlow CLI 2.1.3
+# FetchFlow CLI 2.1.4
 
 Python 多线程命令行下载器：启动时手动指定保存目录，自动识别 HTTP(S) 链接、curl/curl.exe 和 aria2c 命令、批量并发、实时进度、断点续传、失败重试和任务恢复。
 
@@ -23,7 +23,7 @@ python -m fetchflow_cli.main -o "D:\Downloads" -j 5
 ```
 
 ## 输入任务
-可直接粘贴一个或多个 HTTP(S) URL，也可粘贴 curl/curl.exe 或 aria2c 命令，三种输入可以混合。FetchFlow 会自动识别类型，无需切换模式。空行不会结束输入；输入 `END` 开始下载，输入 `EXIT` 取消。URL 自动根据路径生成文件名；curl 使用 `-o/--output` 指定文件名；aria2c 支持常见的 `-o/--out`、`-H/--header`、`-U/--user-agent`、`--referer`、`--http-user/--http-passwd` 参数。aria2c 的连接数、分片数等调度参数由 FetchFlow 自身的并发设置接管；下载目录以启动时输入的目录为准。单条 aria2c 命令含多个 URL 时会拆分为多个任务；此时不能共用 `-o`，否则会提示错误。
+可直接粘贴一个或多个 HTTP(S) URL，也可粘贴 curl/curl.exe 或 aria2c 命令，三种输入可以混合。FetchFlow 会自动识别类型，无需切换模式。支持一次粘贴多行。程序只显示一次输入说明，不会为每一行重复打印提示符，避免 Windows 终端多行粘贴时提示符堆叠。粘贴完成后，另起一行输入 `END` 并回车开始下载，输入 `EXIT` 取消。空行不会结束输入。URL 自动根据路径生成文件名；curl 使用 `-o/--output` 指定文件名；aria2c 支持常见的 `-o/--out`、`-H/--header`、`-U/--user-agent`、`--referer`、`--http-user/--http-passwd` 参数。aria2c 的连接数、分片数等调度参数由 FetchFlow 自身的并发设置接管；下载目录以启动时输入的目录为准。单条 aria2c 命令含多个 URL 时会拆分为多个任务；此时不能共用 `-o`，否则会提示错误。
 
 ```text
 https://example.com/files/photo.jpg
