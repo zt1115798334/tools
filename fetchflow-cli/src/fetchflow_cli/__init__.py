@@ -1,1 +1,2 @@
-"""FetchFlow CLI."""\n__version__ = "2.1.0"\n
+"""FetchFlow CLI."""
+__version__ = "2.1.5"
