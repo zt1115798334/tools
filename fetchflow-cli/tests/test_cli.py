@@ -1,6 +1,7 @@
 import json
 import tempfile
 import unittest
+import requests
 from pathlib import Path
 from unittest.mock import patch
 
@@ -248,6 +249,34 @@ class StabilityTests(unittest.TestCase):
             self.assertEqual(task.status, "下载失败")
             self.assertFalse(target.exists())
             self.assertTrue(Path(str(target) + ".part").exists())
+
+    def test_transient_connection_error_retries_and_completes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "file.bin"
+            task = Task("https://example.com/file.bin", str(target))
+            response = self.FakeResponse(
+                headers={"Content-Length": "5"},
+                chunks=[b"hello"],
+            )
+            with patch(
+                "fetchflow_cli.main.requests.get",
+                side_effect=[requests.exceptions.ConnectionError("network down"), response],
+            ) as get, patch("fetchflow_cli.main.time.sleep"):
+                download(task, retries=0, timeout=5, retry_forever=True)
+            self.assertEqual(get.call_count, 2)
+            self.assertEqual(task.status, "已完成")
+            self.assertEqual(target.read_bytes(), b"hello")
+
+    def test_permanent_http_error_does_not_retry_forever(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "file.bin"
+            task = Task("https://example.com/file.bin", str(target))
+            response = self.FakeResponse(status_code=404)
+            with patch("fetchflow_cli.main.requests.get", return_value=response) as get:
+                download(task, retries=0, timeout=5, retry_forever=True)
+            self.assertEqual(get.call_count, 1)
+            self.assertEqual(task.status, "下载失败")
+            self.assertFalse(target.exists())
 
     def test_server_ignoring_range_restarts_file_instead_of_appending(self):
         with tempfile.TemporaryDirectory() as tmp:
