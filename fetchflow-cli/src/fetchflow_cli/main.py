@@ -168,15 +168,24 @@ def _parse_aria2(args, outdir, original_line):
     return tasks
 
 
+def _tokenize_command(line):
+    """Tokenize shell-like commands while preserving Windows backslashes."""
+    lexer = shlex.shlex(line, posix=True)
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    lexer.escape = ""
+    return list(lexer)
+
+
 def parse_commands(text, outdir):
-    """Auto-detect aria2c, curl/curl.exe commands, and standalone HTTP(S) URLs."""
+    """Auto-detect HTTP(S), curl/curl.exe and aria2c; retain multiple URLs."""
     result = []
     for line in _split_command_lines(text):
         line = line.strip()
         if not line or line.upper() in ("END", "EXIT"):
             continue
         try:
-            args = shlex.split(line, posix=True)
+            args = _tokenize_command(line)
         except ValueError as exc:
             raise ValueError(f"命令引号格式错误：{exc}") from exc
         if not args:
@@ -191,53 +200,92 @@ def parse_commands(text, outdir):
         if command in ("aria2c", "aria2c.exe"):
             result.extend(_parse_aria2(args, outdir, line))
             continue
-
         if command not in ("curl", "curl.exe"):
             raise ValueError("无法识别输入类型，请输入 HTTP(S) 链接、curl/curl.exe 或 aria2c 命令：" + line[:100])
 
-        url = ""
+        urls = []
         output = ""
+        remote_name = False
         headers = {}
+        value_options = {
+            "-o": "output", "--output": "output",
+            "-H": "header", "--header": "header",
+            "-A": "user-agent", "--user-agent": "user-agent",
+            "-e": "referer", "--referer": "referer",
+            "-b": "cookie", "--cookie": "cookie",
+            "-u": "user", "--user": "user",
+            "--url": "url",
+            "-C": "continue", "--continue-at": "continue",
+            "-x": "proxy", "--proxy": "proxy",
+            "--connect-timeout": "connect-timeout", "--max-time": "max-time",
+            "--retry": "retry", "--retry-delay": "retry-delay",
+        }
+        ignored_flags = {
+            "-L", "--location", "--location-trusted", "-f", "--fail",
+            "-s", "--silent", "-S", "--show-error", "-v", "--verbose",
+            "-k", "--insecure", "-g", "--globoff", "--compressed",
+            "--http1.1", "--http2", "--http2-prior-knowledge",
+            "-J", "--remote-header-name", "--create-dirs",
+        }
         i = 1
-        value_options = ("-o", "--output", "-H", "--header", "-A", "--user-agent",
-                         "-e", "--referer", "-b", "--cookie", "-u", "--user", "--url")
         while i < len(args):
             arg = args[i]
-            if arg in value_options:
+            if arg in ("-O", "--remote-name"):
+                remote_name = True
+            elif arg in value_options:
+                option = value_options[arg]
                 i += 1
                 if i >= len(args):
                     raise ValueError(f"curl 参数 {arg} 缺少值")
                 value = args[i]
-                if arg in ("-o", "--output"):
+                if option == "output":
                     output = value
-                elif arg in ("-H", "--header"):
+                elif option == "header":
                     key, sep, val = value.partition(":")
                     if sep:
                         headers[key.strip()] = val.strip()
-                elif arg in ("-A", "--user-agent"):
+                elif option == "user-agent":
                     headers["User-Agent"] = value
-                elif arg in ("-e", "--referer"):
+                elif option == "referer":
                     headers["Referer"] = value
-                elif arg in ("-b", "--cookie"):
+                elif option == "cookie":
                     headers["Cookie"] = value
-                elif arg in ("-u", "--user"):
+                elif option == "user":
                     import base64
                     headers["Authorization"] = "Basic " + base64.b64encode(value.encode()).decode()
-                elif arg == "--url":
-                    url = value
+                elif option == "url":
+                    urls.append(value)
+                elif option == "proxy":
+                    raise ValueError("当前版本尚不支持 curl 代理参数 -x/--proxy；为避免静默忽略，请移除该参数")
+                # FetchFlow owns timeout/retry/resume policy; curl equivalents are consumed.
             elif arg.startswith("--output="):
                 output = arg.split("=", 1)[1]
             elif arg.startswith("--url="):
-                url = arg.split("=", 1)[1]
-            elif arg.lower().startswith(("http://", "https://")):
-                url = arg
+                urls.append(arg.split("=", 1)[1])
+            elif arg.startswith("--proxy="):
+                raise ValueError("当前版本尚不支持 curl --proxy；为避免静默忽略，请移除该参数")
+            elif arg.startswith(("http://", "https://")):
+                urls.append(arg)
+            elif arg in ignored_flags or arg.startswith("-"):
+                # Common curl flags that do not change the HTTP request are accepted.
+                # Unknown options are rejected instead of silently changing semantics.
+                if arg not in ignored_flags and not re.fullmatch(r"-[0-9A-Za-z]+", arg):
+                    raise ValueError(f"无法识别的 curl 参数：{arg}")
+                if arg not in ignored_flags and arg not in ("-C",):
+                    raise ValueError(f"暂不支持的 curl 参数：{arg}")
             i += 1
 
-        if not url:
+        if not urls:
             raise ValueError("curl 命令中未找到 URL")
-        filename = output or _default_output_name(url)
-        result.append(Task(url, _target_path(outdir, filename), headers))
+        if output and len(urls) > 1:
+            raise ValueError("一条 curl 命令包含多个 URL 时不能共用 -o/--output；请拆成多条命令。")
+        if output and remote_name:
+            raise ValueError("curl -O/--remote-name 不能与 -o/--output 同时使用")
+        for url in urls:
+            filename = output or _default_output_name(url)
+            result.append(Task(url, _target_path(outdir, filename), dict(headers)))
     return result
+
 def _safe_error(message):
     # Requests exceptions may include signed URLs; never persist their secrets.
     return re.sub(
@@ -446,7 +494,7 @@ def run(tasks, jobs, retries, timeout):
 
 def main():
     ap = argparse.ArgumentParser(
-        description="FetchFlow CLI 2.1.5 - 稳定性增强的批量命令行下载器"
+        description="FetchFlow CLI 2.1.6 - 输入兼容性增强的批量命令行下载器"
     )
     ap.add_argument("-o", "--output-dir", default=None, help="下载目录；不指定时启动后手动输入")
     ap.add_argument("-j", "--jobs", type=int, default=5)
@@ -454,7 +502,7 @@ def main():
     ap.add_argument("--timeout", type=int, default=30)
     ap.add_argument("--manifest", default=".fetchflow-tasks.json")
     ap.add_argument("--resume", action="store_true")
-    ap.add_argument("--version", action="version", version="FetchFlow CLI 2.1.5")
+    ap.add_argument("--version", action="version", version="FetchFlow CLI 2.1.6")
     a = ap.parse_args()
 
     if not 1 <= a.jobs <= 64 or a.retries < 0 or a.timeout <= 0:
