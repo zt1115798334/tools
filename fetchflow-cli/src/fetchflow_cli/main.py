@@ -54,7 +54,7 @@ def _split_command_lines(text):
     buf = ""
     for raw in text.splitlines():
         s = raw.rstrip()
-        if s.endswith("^") or s.endswith("\\\\"):
+        if s.endswith("^") or s.endswith("\\"):
             buf += s[:-1] + " "
         else:
             lines.append(buf + s)
