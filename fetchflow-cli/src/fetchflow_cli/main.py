@@ -1,5 +1,7 @@
 from __future__ import annotations
-import argparse, json, os, re, shlex, time
+import argparse, json, os, random, re, shlex, time
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -310,6 +312,28 @@ def _is_retryable_error(exc):
     ))
 
 
+def _retry_delay(exc, attempt):
+    """Honor Retry-After for HTTP throttling; otherwise use jittered exponential backoff."""
+    response = getattr(exc, "response", None)
+    if response is not None:
+        retry_after = response.headers.get("Retry-After")
+        if retry_after:
+            try:
+                return min(max(float(retry_after), 0.0), 300.0)
+            except (TypeError, ValueError):
+                try:
+                    retry_at = parsedate_to_datetime(retry_after)
+                    if retry_at.tzinfo is None:
+                        retry_at = retry_at.replace(tzinfo=timezone.utc)
+                    seconds = (retry_at - datetime.now(timezone.utc)).total_seconds()
+                    return min(max(seconds, 0.0), 300.0)
+                except (TypeError, ValueError, OverflowError):
+                    pass
+
+    base = min(2 ** min(attempt - 1, 6), 60)
+    return base + random.uniform(0.0, min(base * 0.2, 5.0))
+
+
 def download(task, retries, timeout, stop_event=None, retry_forever=True):
     target = Path(task.output)
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -423,8 +447,8 @@ def download(task, retries, timeout, stop_event=None, retry_forever=True):
                 task.speed = 0
                 return
 
-            delay = min(2 ** min(attempt - 1, 6), 60)
-            task.status = "网络异常，{}秒后续传（第{}次）".format(delay, attempt)
+            delay = _retry_delay(exc, attempt)
+            task.status = "网络异常，约{}秒后续传（第{}次）".format(int(delay + 0.999), attempt)
             task.speed = 0
             if stop_event and stop_event.wait(delay):
                 task.status = "已中断"
@@ -536,7 +560,7 @@ def run(tasks, jobs, retries, timeout, retry_forever=True):
 
 def main():
     ap = argparse.ArgumentParser(
-        description="FetchFlow CLI 2.1.7 - 输入兼容性增强的批量命令行下载器"
+        description="FetchFlow CLI 2.1.8 - 网络恢复增强的批量命令行下载器"
     )
     ap.add_argument("-o", "--output-dir", default=None, help="下载目录；不指定时启动后手动输入")
     ap.add_argument("-j", "--jobs", type=int, default=5)
@@ -547,7 +571,7 @@ def main():
     retry_group.add_argument("--no-retry-forever", dest="retry_forever", action="store_false", help="达到 -r 重试次数后停止")
     ap.add_argument("--manifest", default=".fetchflow-tasks.json")
     ap.add_argument("--resume", action="store_true")
-    ap.add_argument("--version", action="version", version="FetchFlow CLI 2.1.7")
+    ap.add_argument("--version", action="version", version="FetchFlow CLI 2.1.8")
     a = ap.parse_args()
 
     if not 1 <= a.jobs <= 64 or a.retries < 0 or a.timeout <= 0:
@@ -564,7 +588,7 @@ def main():
             ap.error(str(exc))
         console.print(f"[cyan]恢复 {len(tasks)} 个任务[/cyan]")
     else:
-        console.print("[bold cyan]FetchFlow CLI 2.1.4[/bold cyan]")
+        console.print("[bold cyan]FetchFlow CLI 2.1.8[/bold cyan]")
         if a.output_dir is None:
             while True:
                 try:
