@@ -91,8 +91,8 @@ class InputAutoDetectionTests(unittest.TestCase):
     def test_mixed_aria2_curl_and_http(self):
         with tempfile.TemporaryDirectory() as tmp:
             tasks = parse_commands(
-                'https://example.com/a.zip\\n'
-                'curl.exe -L https://example.com/b.zip -o b.zip\\n'
+                'https://example.com/a.zip\n'
+                'curl.exe -L https://example.com/b.zip -o b.zip\n'
                 'aria2c -c https://example.com/c.zip',
                 Path(tmp),
             )
