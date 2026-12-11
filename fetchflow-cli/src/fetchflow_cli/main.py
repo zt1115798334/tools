@@ -471,12 +471,23 @@ def progress_bar(task, width=20):
     return "[{}]{}[/]{} [bold {}]{:5.1f}%[/]".format(color, "█" * filled, "░" * (width - filled), color, ratio * 100)
 
 
+def overall_progress(tasks):
+    known = [task for task in tasks if task.total > 0]
+    if not known:
+        return None
+    total = sum(task.total for task in known)
+    downloaded = sum(min(task.downloaded, task.total) for task in known)
+    return downloaded / total * 100 if total else 0.0
+
+
 def table(tasks, jobs):
     t=Table(title="FetchFlow CLI · 多线程下载",box=box.ROUNDED,expand=True)
     for name,kw in [("文件",{"ratio":3}),("状态",{}),("下载进度",{"ratio":3,"min_width":28}),("已下载 / 总量",{"justify":"right"}),("速度",{"justify":"right"}),("ETA",{"justify":"right"})]: t.add_column(name,**kw)
     for x in tasks:
         t.add_row(Path(x.output).name,x.status,progress_bar(x),f"{size(x.downloaded)} / {size(x.total) if x.total else '未知'}",f"{size(int(x.speed))}/s" if x.speed else "—",x.eta)
-    t.caption=f"任务 {len(tasks)} 项 · 并发 {jobs} · 总速度 {size(int(sum(x.speed for x in tasks)))}/s"
+    overall = overall_progress(tasks)
+    overall_label = " · 已知大小任务整体进度 {:.1f}%".format(overall) if overall is not None else ""
+    t.caption=f"任务 {len(tasks)} 项 · 并发 {jobs} · 总速度 {size(int(sum(x.speed for x in tasks)))}/s{overall_label}"
     return t
 
 def save_manifest(path, tasks):
