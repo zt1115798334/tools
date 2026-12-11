@@ -36,5 +36,5 @@ SQLite 历史库、统计和检索。
 - [x] Ctrl+C 设置停止事件，未完成分片保留供恢复。
 - [x] 任务清单原子写入、恢复结构校验、错误信息脱敏。
 - [x] 增加对应单元/模拟 HTTP 测试。
-- [ ] GitHub Actions 完整运行通过（需以远端实际结果确认）。
+- [x] GitHub Actions 全部 6 个矩阵任务通过：Windows / Ubuntu，Python 3.10、3.12、3.14（run #33）。
 - [ ] Windows 终端真实多任务下载与 Ctrl+C 人工验收。
