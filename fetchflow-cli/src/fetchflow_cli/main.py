@@ -864,7 +864,7 @@ def task_list_table(tasks):
         "\n完成 {} · 跳过 {} · 失败 {} · 中断/取消 {}".format(
             sum(task.status == "已完成" for task in tasks),
             sum(task.status == "已跳过" for task in tasks),
-            sum(task.status == "下载失败" or task.preflight_status == "预检失败" for task in tasks),
+            sum(task.status in ("下载失败", "校验失败", "预检失败") or task.preflight_status == "预检失败" for task in tasks),
             sum(task.status in ("已中断", "已取消") for task in tasks),
         )
     )
@@ -910,6 +910,8 @@ def main():
             managed_tasks = assign_task_ids(restore(manifest))
             if a.remove_task is not None and a.retry_task is not None:
                 raise ValueError("--remove-task 与 --retry-task 不能同时使用")
+            if a.list_tasks and (a.remove_task is not None or a.retry_task is not None):
+                raise ValueError("--list-tasks 不能与 --remove-task / --retry-task 同时使用")
             for assignment in a.priority:
                 set_task_priority(managed_tasks, assignment)
             if a.remove_task is not None:
