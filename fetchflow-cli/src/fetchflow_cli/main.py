@@ -295,7 +295,22 @@ def _safe_error(message):
     )
 
 
-def download(task, retries, timeout, stop_event=None):
+def _is_retryable_error(exc):
+    """Return True for transient network/server failures, False for permanent errors."""
+    if isinstance(exc, requests.exceptions.HTTPError):
+        response = exc.response
+        return response is not None and (
+            response.status_code in (408, 425, 429) or 500 <= response.status_code <= 599
+        )
+    return isinstance(exc, (
+        requests.exceptions.Timeout,
+        requests.exceptions.ConnectionError,
+        requests.exceptions.ChunkedEncodingError,
+        requests.exceptions.ContentDecodingError,
+    )) or isinstance(exc, OSError)
+
+
+def download(task, retries, timeout, stop_event=None, retry_forever=True):
     target = Path(task.output)
     target.parent.mkdir(parents=True, exist_ok=True)
     part = Path(str(target) + ".part")
@@ -304,18 +319,20 @@ def download(task, retries, timeout, stop_event=None):
         task.downloaded = task.total = target.stat().st_size
         return
 
-    for attempt in range(retries + 1):
+    attempt = 0
+    while True:
         try:
             if stop_event and stop_event.is_set():
                 task.status = "已取消"
                 return
-            task.status = "下载中" if attempt == 0 else "重试中 {}/{}".format(attempt, retries)
+            task.status = "下载中" if attempt == 0 else "恢复下载中"
             offset = part.stat().st_size if part.exists() else 0
             headers = dict(task.headers)
-            # Prevent transparent decompression from invalidating Content-Length checks.
             headers["Accept-Encoding"] = "identity"
             if offset:
                 headers["Range"] = "bytes={}-".format(offset)
+            else:
+                headers.pop("Range", None)
 
             with requests.get(task.url, headers=headers, stream=True, timeout=timeout, allow_redirects=True) as resp:
                 if offset and resp.status_code == 416:
@@ -324,10 +341,16 @@ def download(task, retries, timeout, stop_event=None):
                         os.replace(part, target)
                         task.status = "已完成"
                         task.downloaded = task.total = offset
+                        task.speed = 0
                         return
                     part.unlink(missing_ok=True)
-                    continue
+                    raise IOError("服务器拒绝当前续传位置，已清理无效分片；将重新请求完整文件")
 
+                if resp.status_code in (408, 425, 429) or 500 <= resp.status_code <= 599:
+                    resp.raise_for_status()
+                    raise requests.exceptions.HTTPError(
+                        "HTTP {}".format(resp.status_code), response=resp
+                    )
                 resp.raise_for_status()
                 append = resp.status_code == 206
                 expected_end = None
@@ -347,7 +370,6 @@ def download(task, retries, timeout, stop_event=None):
                     if content_length and int(content_length) != range_end - range_start + 1:
                         raise IOError("Content-Length 与 Content-Range 不一致")
                 elif resp.status_code == 200:
-                    # Server ignored Range: restart safely instead of appending.
                     offset = 0
                     content_length = resp.headers.get("Content-Length")
                     expected_total = int(content_length) if content_length else 0
@@ -368,27 +390,45 @@ def download(task, retries, timeout, stop_event=None):
 
                 actual = part.stat().st_size
                 if expected_end is not None and actual != expected_end + 1:
-                    raise IOError("续传区间长度不完整：本地 {} 字节，区间结束位置 {}".format(actual, expected_end))
+                    raise requests.exceptions.ChunkedEncodingError(
+                        "续传区间长度不完整：本地 {} 字节，区间结束位置 {}".format(actual, expected_end)
+                    )
                 if expected_total and actual != expected_total:
                     if append and expected_end is not None and actual == expected_end + 1:
-                        raise IOError("服务器仅返回部分内容：已接收 {}/{} 字节".format(actual, expected_total))
-                    raise IOError("长度校验失败：{}/{}".format(actual, expected_total))
+                        raise requests.exceptions.ChunkedEncodingError(
+                            "服务器仅返回部分内容：已接收 {}/{} 字节".format(actual, expected_total)
+                        )
+                    raise requests.exceptions.ChunkedEncodingError(
+                        "长度校验失败：{}/{}".format(actual, expected_total)
+                    )
 
                 os.replace(part, target)
                 task.downloaded = task.total = actual
                 task.status = "已完成"
                 task.speed = 0
+                task.error = ""
                 return
         except Exception as exc:
             task.error = _safe_error(exc)
-            task.status = "重试中" if attempt < retries else "下载失败"
-            if attempt < retries:
-                if stop_event and stop_event.wait(min(2 ** attempt, 8)):
-                    task.status = "已中断"
-                    return
-                if not stop_event:
-                    time.sleep(min(2 ** attempt, 8))
-    task.speed = 0
+            retryable = _is_retryable_error(exc)
+            if not retryable:
+                task.status = "下载失败"
+                task.speed = 0
+                return
+            attempt += 1
+            if not retry_forever and attempt > retries:
+                task.status = "下载失败"
+                task.speed = 0
+                return
+
+            delay = min(2 ** min(attempt - 1, 6), 60)
+            task.status = "网络异常，{}秒后续传（第{}次）".format(delay, attempt)
+            task.speed = 0
+            if stop_event and stop_event.wait(delay):
+                task.status = "已中断"
+                return
+            if not stop_event:
+                time.sleep(delay)
 
 def size(n):
     x=float(n)
@@ -464,10 +504,10 @@ def validate_unique_outputs(tasks):
             )
         seen[normalized] = len(seen) + 1
 
-def run(tasks, jobs, retries, timeout):
+def run(tasks, jobs, retries, timeout, retry_forever=True):
     stop_event = Event()
     pool = ThreadPoolExecutor(max_workers=jobs)
-    futures = [pool.submit(download, task, retries, timeout, stop_event) for task in tasks]
+    futures = [pool.submit(download, task, retries, timeout, stop_event, retry_forever) for task in tasks]
     try:
         with Live(table(tasks, jobs), console=console, refresh_per_second=4) as live:
             while any(not future.done() for future in futures):
@@ -494,15 +534,18 @@ def run(tasks, jobs, retries, timeout):
 
 def main():
     ap = argparse.ArgumentParser(
-        description="FetchFlow CLI 2.1.6 - 输入兼容性增强的批量命令行下载器"
+        description="FetchFlow CLI 2.1.7 - 输入兼容性增强的批量命令行下载器"
     )
     ap.add_argument("-o", "--output-dir", default=None, help="下载目录；不指定时启动后手动输入")
     ap.add_argument("-j", "--jobs", type=int, default=5)
     ap.add_argument("-r", "--retries", type=int, default=3)
     ap.add_argument("--timeout", type=int, default=30)
+    retry_group = ap.add_mutually_exclusive_group()
+    retry_group.add_argument("--retry-forever", dest="retry_forever", action="store_true", default=True, help="临时网络故障时持续重试，默认开启")
+    retry_group.add_argument("--no-retry-forever", dest="retry_forever", action="store_false", help="达到 -r 重试次数后停止")
     ap.add_argument("--manifest", default=".fetchflow-tasks.json")
     ap.add_argument("--resume", action="store_true")
-    ap.add_argument("--version", action="version", version="FetchFlow CLI 2.1.6")
+    ap.add_argument("--version", action="version", version="FetchFlow CLI 2.1.7")
     a = ap.parse_args()
 
     if not 1 <= a.jobs <= 64 or a.retries < 0 or a.timeout <= 0:
@@ -588,9 +631,9 @@ def main():
         return
 
     console.print(f"[bold green]已识别 {len(tasks)} 个下载任务[/bold green]")
-    console.print(f"并发数：{a.jobs} · 重试次数：{a.retries}\n")
+    console.print(f"并发数：{a.jobs} · 连续重试上限：{a.retries}（持续恢复：{"开启" if a.retry_forever else "关闭"}）\n")
     try:
-        run(tasks, a.jobs, a.retries, a.timeout)
+        run(tasks, a.jobs, a.retries, a.timeout, a.retry_forever)
     except KeyboardInterrupt:
         console.print("\n[yellow]收到中断信号；已写入的 .part 文件会保留，可使用 --resume 恢复。[/yellow]")
     finally:
