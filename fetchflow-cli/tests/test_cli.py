@@ -244,7 +244,9 @@ class PreflightTests(unittest.TestCase):
     def test_404_is_definitive_preflight_failure(self):
         task = Task("https://example.com/missing", "missing.bin")
         missing = self.FakeResponse(status_code=404)
-        with patch("fetchflow_cli.main.requests.head", return_value=missing):
+        with patch("fetchflow_cli.main.requests.head", return_value=missing), patch(
+            "fetchflow_cli.main.requests.get", return_value=missing
+        ):
             self.assertFalse(preflight(task, timeout=5))
         self.assertEqual(task.preflight_status, "预检失败")
         self.assertIn("HTTP 404", task.preflight_error)
