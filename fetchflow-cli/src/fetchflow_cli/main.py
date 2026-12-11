@@ -48,47 +48,152 @@ def _default_output_name(url):
     return name or "download"
 
 
-def parse_commands(text, outdir):
-    """Parse pasted curl commands and standalone HTTP(S) URLs."""
-    result = []
+def _split_command_lines(text):
+    """Join shell continuation lines while preserving separate commands."""
     lines = []
     buf = ""
     for raw in text.splitlines():
         s = raw.rstrip()
-        if s.endswith("^") or s.endswith("\\"):
+        if s.endswith("^") or s.endswith("\\\\"):
             buf += s[:-1] + " "
         else:
             lines.append(buf + s)
             buf = ""
     if buf:
         lines.append(buf)
+    return lines
 
-    for line in lines:
+
+def _target_path(outdir, output):
+    target = Path(output)
+    return str(target if target.is_absolute() else Path(outdir) / target)
+
+
+def _parse_aria2(args, outdir, original_line):
+    """Parse common aria2c CLI syntax into FetchFlow HTTP tasks."""
+    urls = []
+    output = ""
+    headers = {}
+    value_options = {
+        "-o": "output", "--out": "output",
+        "-d": "dir", "--dir": "dir",
+        "-H": "header", "--header": "header",
+        "-U": "user-agent", "--user-agent": "user-agent",
+        "--referer": "referer",
+        "--http-user": "http-user", "--http-passwd": "http-passwd",
+    }
+    # aria2 options that affect its own scheduling/console, but are not
+    # needed because FetchFlow manages concurrency and progress itself.
+    ignored_value_options = {
+        "-x", "--max-connection-per-server", "-s", "--split",
+        "-k", "--min-split-size", "-j", "--max-concurrent-downloads",
+        "--file-allocation", "--summary-interval", "--console-log-level",
+        "--retry-wait", "--max-tries", "--timeout", "--connect-timeout",
+        "--all-proxy", "--all-proxy-user", "--all-proxy-passwd",
+        "--load-cookies", "--save-cookies", "--referer",
+    }
+    ignored_flags = {
+        "-c", "--continue", "--enable-rpc", "--quiet", "-q",
+        "--show-console-readout", "--allow-overwrite",
+        "--auto-file-renaming", "--check-integrity", "--remote-time",
+        "--no-conf", "--force-sequential",
+    }
+
+    i = 1
+    while i < len(args):
+        arg = args[i]
+        if arg.startswith("--") and "=" in arg:
+            key, value = arg.split("=", 1)
+            if key in ("--out",):
+                output = value
+            elif key == "--header":
+                k, sep, v = value.partition(":")
+                if sep:
+                    headers[k.strip()] = v.strip()
+            elif key == "--user-agent":
+                headers["User-Agent"] = value
+            elif key == "--referer":
+                headers["Referer"] = value
+            elif key == "--http-user":
+                headers["_aria2_http_user"] = value
+            elif key == "--http-passwd":
+                headers["_aria2_http_passwd"] = value
+            # Other aria2 options are intentionally not translated.
+        elif arg in value_options or arg in ignored_value_options:
+            option = value_options.get(arg)
+            i += 1
+            if i >= len(args):
+                raise ValueError(f"aria2 参数 {arg} 缺少值")
+            value = args[i]
+            if option == "output":
+                output = value
+            elif option == "header":
+                k, sep, v = value.partition(":")
+                if sep:
+                    headers[k.strip()] = v.strip()
+            elif option == "user-agent":
+                headers["User-Agent"] = value
+            elif option == "referer":
+                headers["Referer"] = value
+            elif option == "http-user":
+                headers["_aria2_http_user"] = value
+            elif option == "http-passwd":
+                headers["_aria2_http_passwd"] = value
+        elif arg in ignored_flags or (arg.startswith("-") and not arg.startswith("--")):
+            pass
+        elif arg.startswith("http://") or arg.startswith("https://"):
+            urls.append(arg)
+        elif arg.startswith("--"):
+            # Unknown long options are rejected rather than accidentally
+            # treating their values as download URLs.
+            raise ValueError(f"暂不支持的 aria2 参数：{arg}")
+        i += 1
+
+    username = headers.pop("_aria2_http_user", None)
+    password = headers.pop("_aria2_http_passwd", None)
+    if username is not None or password is not None:
+        import base64
+        credentials = f"{username or ''}:{password or ''}"
+        headers["Authorization"] = "Basic " + base64.b64encode(credentials.encode()).decode()
+
+    if not urls:
+        raise ValueError("aria2c 命令中未找到 HTTP(S) URL")
+    if output and len(urls) > 1:
+        raise ValueError("一条 aria2c 命令包含多个 URL 时不能共用 -o/--out；请拆成多条命令。")
+
+    tasks = []
+    for url in urls:
+        filename = output or _default_output_name(url)
+        tasks.append(Task(url, _target_path(outdir, filename), dict(headers)))
+    return tasks
+
+
+def parse_commands(text, outdir):
+    """Auto-detect aria2c, curl/curl.exe commands, and standalone HTTP(S) URLs."""
+    result = []
+    for line in _split_command_lines(text):
         line = line.strip()
-        if not line:
+        if not line or line.upper() in ("END", "EXIT"):
             continue
-        if line.upper() == "END":
-            break
-
-        # A standalone URL is a valid task; infer its filename from the URL path.
-        try:
-            direct_args = shlex.split(line, posix=True)
-        except ValueError as exc:
-            raise ValueError(f"命令引号格式错误：{exc}") from exc
-        if len(direct_args) == 1 and direct_args[0].lower().startswith(("http://", "https://")):
-            url = direct_args[0]
-            output = _default_output_name(url)
-            target = Path(output)
-            target = target if target.is_absolute() else Path(outdir) / target
-            result.append(Task(url, str(target)))
-            continue
-
         try:
             args = shlex.split(line, posix=True)
         except ValueError as exc:
-            raise ValueError(f"curl 命令引号格式错误：{exc}") from exc
-        if not args or Path(args[0]).name.lower() not in ("curl", "curl.exe"):
-            raise ValueError("请输入完整的 HTTP(S) URL 或 curl / curl.exe 命令：" + line[:100])
+            raise ValueError(f"命令引号格式错误：{exc}") from exc
+        if not args:
+            continue
+
+        command = Path(args[0]).name.lower()
+        if len(args) == 1 and args[0].lower().startswith(("http://", "https://")):
+            url = args[0]
+            result.append(Task(url, _target_path(outdir, _default_output_name(url))))
+            continue
+
+        if command in ("aria2c", "aria2c.exe"):
+            result.extend(_parse_aria2(args, outdir, line))
+            continue
+
+        if command not in ("curl", "curl.exe"):
+            raise ValueError("无法识别输入类型，请输入 HTTP(S) 链接、curl/curl.exe 或 aria2c 命令：" + line[:100])
 
         url = ""
         output = ""
@@ -101,7 +206,7 @@ def parse_commands(text, outdir):
             if arg in value_options:
                 i += 1
                 if i >= len(args):
-                    raise ValueError(f"参数 {arg} 缺少值")
+                    raise ValueError(f"curl 参数 {arg} 缺少值")
                 value = args[i]
                 if arg in ("-o", "--output"):
                     output = value
@@ -130,13 +235,9 @@ def parse_commands(text, outdir):
 
         if not url:
             raise ValueError("curl 命令中未找到 URL")
-        if not output:
-            output = _default_output_name(url)
-        target = Path(output)
-        target = target if target.is_absolute() else Path(outdir) / target
-        result.append(Task(url, str(target), headers))
+        filename = output or _default_output_name(url)
+        result.append(Task(url, _target_path(outdir, filename), headers))
     return result
-
 def download(task, retries, timeout):
     target=Path(task.output); target.parent.mkdir(parents=True,exist_ok=True)
     part=Path(str(target)+".part")
@@ -214,7 +315,7 @@ def run(tasks,jobs,retries,timeout):
 
 def main():
     ap = argparse.ArgumentParser(
-        description="FetchFlow CLI 2.1.2 - 手动指定下载目录，直接输入 URL 或粘贴 curl 命令"
+        description="FetchFlow CLI 2.1.3 - 手动指定下载目录，直接输入 URL 或粘贴 curl 命令"
     )
     ap.add_argument("-o", "--output-dir", default=None, help="下载目录；不指定时启动后手动输入")
     ap.add_argument("-j", "--jobs", type=int, default=5)
@@ -222,7 +323,7 @@ def main():
     ap.add_argument("--timeout", type=int, default=30)
     ap.add_argument("--manifest", default=".fetchflow-tasks.json")
     ap.add_argument("--resume", action="store_true")
-    ap.add_argument("--version", action="version", version="FetchFlow CLI 2.1.2")
+    ap.add_argument("--version", action="version", version="FetchFlow CLI 2.1.3")
     a = ap.parse_args()
 
     if not 1 <= a.jobs <= 64 or a.retries < 0 or a.timeout <= 0:
@@ -236,7 +337,7 @@ def main():
         tasks = restore(manifest)
         console.print(f"[cyan]恢复 {len(tasks)} 个任务[/cyan]")
     else:
-        console.print("[bold cyan]FetchFlow CLI 2.1.2[/bold cyan]")
+        console.print("[bold cyan]FetchFlow CLI 2.1.3[/bold cyan]")
         if a.output_dir is None:
             while True:
                 try:
