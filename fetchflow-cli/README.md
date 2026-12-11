@@ -1,4 +1,4 @@
-# FetchFlow CLI 2.2.0
+# FetchFlow CLI 2.2.1
 
 Python 多线程命令行下载器：启动时手动指定保存目录，自动识别 HTTP(S) 链接、curl/curl.exe 和 aria2c 命令，支持批量并发、实时进度、断点续传、临时网络故障持续重试和任务恢复。2.1.6 完善 Windows 命令解析与 curl 多 URL 支持；2.1.5 增加重复目标检测、严格 Range 校验、原子任务清单写入及中断协作处理。
 
@@ -36,6 +36,19 @@ END
 python -m fetchflow_cli.main --resume
 ```
 
+## 下载链接预检（2.2.1）
+
+默认在正式下载前执行链接预检：优先发送 HEAD 请求；服务器不支持 HEAD（405/501）或拒绝 HEAD 时，回退到带 `Range: bytes=0-0` 的流式 GET 探测。探测响应立即关闭，不会下载整个文件。预检尽可能提取远端文件名、文件大小、Content-Type 和 Range 支持情况。
+
+- HTTP 403/404 在预检阶段被视为明确失败，不进入下载队列；提示表示服务器拒绝访问/资源不存在，链接可能过期或需要授权，不会武断断言一定过期。
+- 网络超时、连接异常或其他暂时无法判断的情况标记为“预检未知”，仍会尝试正式下载，避免预检服务不可用导致任务被误拦截。
+- Range 支持情况以实际 206 探测或服务器响应头为依据；无法确认时显示未知。
+- 使用 `--no-preflight` 可跳过预检，直接下载。
+
+```powershell
+fetchflow --no-preflight
+```
+
 ## 文件完整性校验（2.2.0）
 单个任务可提供预期摘要，下载完成后 FetchFlow 会先校验临时文件，再将其移动为最终文件：
 
@@ -69,6 +82,7 @@ fetchflow --checksum-file .\checksums.txt
 | `--sha256` | 无 | 单任务预期 SHA256 摘要 |
 | `--md5` | 无 | 单任务预期 MD5 摘要 |
 | `--checksum-file` | 无 | 批量任务校验文件（MD5/SHA256） |
+| `--no-preflight` | 关闭 | 跳过下载前链接预检 |
 | `--manifest` | `.fetchflow-tasks.json` | 任务清单 |
 | `--resume` | 关闭 | 恢复任务 |
 
