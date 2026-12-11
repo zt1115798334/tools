@@ -43,7 +43,8 @@ FetchFlow 以 CLI 为唯一产品主线，不再继续 PySide6 桌面客户端�
 - [x] 已存在文件校验通过才跳过。
 - [x] 任务清单保存校验算法和预期摘要，恢复后继续校验。
 - [x] 增加摘要通过、失败、批量匹配和清单恢复测试。
-- [ ] GitHub Actions 对 2.2.0 最新提交的验证。
+- [x] GitHub Actions：Ubuntu Python 3.10 / 3.12 / 3.14 与 Windows Python 3.12 / 3.14 已通过编译和单元测试。
+- [ ] Windows Python 3.10 矩阵任务仍在运行，最终结果待确认。
 - [ ] Windows Terminal / PowerShell / CMD 实际验收。
 
 ## 后续规划
