@@ -698,6 +698,7 @@ def table(tasks, jobs):
     return t
 
 def save_manifest(path, tasks):
+    assign_task_ids(tasks)
     data = [
         {"id": task.task_id, "priority": task.priority, "url": task.url, "output": task.output, "headers": task.headers, "checksum_algorithm": task.checksum_algorithm, "checksum_expected": task.checksum_expected, "error": _safe_error(task.error)}
         for task in tasks
