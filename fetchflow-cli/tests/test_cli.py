@@ -110,6 +110,47 @@ class InputAutoDetectionTests(unittest.TestCase):
             self.assertEqual(tasks[0].headers["User-Agent"], "pan.baidu.com")
             self.assertIn("access_token=redacted", tasks[0].url)
 
+    def test_windows_backslashes_and_quoted_output_path_are_preserved(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tasks = parse_commands(
+                'curl.exe -L "https://example.com/a.zip" -o "folder\\\\child file.zip"',
+                Path(tmp),
+            )
+            self.assertEqual(Path(tasks[0].output).name, "child file.zip")
+            self.assertIn("folder", tasks[0].output)
+
+    def test_curl_multiple_urls_create_multiple_tasks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tasks = parse_commands(
+                'curl.exe -L "https://example.com/a.zip" "https://example.com/b.zip"',
+                Path(tmp),
+            )
+            self.assertEqual([Path(task.output).name for task in tasks], ["a.zip", "b.zip"])
+
+    def test_curl_multiple_urls_with_one_output_are_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaisesRegex(ValueError, "多个 URL"):
+                parse_commands(
+                    'curl.exe https://example.com/a https://example.com/b -o same.zip',
+                    Path(tmp),
+                )
+
+    def test_curl_remote_name_flag(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tasks = parse_commands(
+                'curl.exe -L -O https://example.com/downloads/archive.tar.gz',
+                Path(tmp),
+            )
+            self.assertEqual(Path(tasks[0].output).name, "archive.tar.gz")
+
+    def test_curl_proxy_is_not_silently_ignored(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaisesRegex(ValueError, "尚不支持.*代理"):
+                parse_commands(
+                    'curl.exe --proxy http://127.0.0.1:7890 https://example.com/a.zip',
+                    Path(tmp),
+                )
+
     def test_missing_url_rejected(self):
         with tempfile.TemporaryDirectory() as tmp:
             with self.assertRaises(ValueError):
