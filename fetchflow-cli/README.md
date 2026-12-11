@@ -1,6 +1,6 @@
-# FetchFlow CLI 2.1.6
+# FetchFlow CLI 2.1.7
 
-Python 多线程命令行下载器：启动时手动指定保存目录，自动识别 HTTP(S) 链接、curl/curl.exe 和 aria2c 命令，支持批量并发、实时进度、断点续传、失败重试和任务恢复。2.1.6 完善 Windows 命令解析与 curl 多 URL 支持；2.1.5 增加重复目标检测、严格 Range 校验、原子任务清单写入及中断协作处理。
+Python 多线程命令行下载器：启动时手动指定保存目录，自动识别 HTTP(S) 链接、curl/curl.exe 和 aria2c 命令，支持批量并发、实时进度、断点续传、临时网络故障持续重试和任务恢复。2.1.6 完善 Windows 命令解析与 curl 多 URL 支持；2.1.5 增加重复目标检测、严格 Range 校验、原子任务清单写入及中断协作处理。
 
 ## Windows 安装
 ```powershell
@@ -41,7 +41,9 @@ python -m fetchflow_cli.main --resume
 |---|---|---|
 | `-o`, `--output-dir` | 启动时询问 | 下载目录；指定后跳过询问 |
 | `-j`, `--jobs` | 5 | 并发数，1–64 |
-| `-r`, `--retries` | 3 | 失败重试次数 |
+| `-r`, `--retries` | 3 | 关闭持续重试时的最大连续重试次数 |
+| `--retry-forever` | 开启 | 临时网络故障持续重试，默认开启 |
+| `--no-retry-forever` | 关闭 | 达到 `-r` 次重试后停止 |
 | `--timeout` | 30 | 请求超时秒数 |
 | `--manifest` | `.fetchflow-tasks.json` | 任务清单 |
 | `--resume` | 关闭 | 恢复任务 |
@@ -71,3 +73,12 @@ python -m fetchflow_cli.main --resume
 
 ### 当前边界
 本版不是完整替代 curl/aria2。curl 的代理、上传、POST、复杂配置文件等能力尚未映射到 FetchFlow；aria2 的输入文件、代理和 Cookie 文件也尚未实现。遇到不支持的参数应拆除或改用 FetchFlow 原生选项，不能假设原命令全部语义均已复现。
+
+
+## 2.1.7 网络恢复与自动续传
+- 默认对连接失败、连接重置、读取超时、分块传输中断、HTTP 408/425/429 和 HTTP 5xx 持续重试。
+- 每次重试重新读取 `.part` 文件长度，并在服务器支持 Range 时从已有字节位置继续。
+- 重试等待采用指数退避，间隔逐步增加，最长 60 秒；Ctrl+C 可打断等待并保留分片。
+- HTTP 4xx（除 408、425、429）等永久性错误不会无限重试，例如 403/404 会标记为下载失败。
+- `--no-retry-forever` 可关闭持续重试，此时 `-r` 控制连续重试次数。
+- 如果下载地址过期、权限失效或服务器不支持 Range，仍需要更新链接或重新发起任务。
