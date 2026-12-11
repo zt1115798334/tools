@@ -42,45 +42,99 @@ class Task:
             self.speed=max(0,self.downloaded-self._sample_bytes)/(now-self._sample_time)
             self._sample_bytes,self._sample_time=self.downloaded,now
 
+def _default_output_name(url):
+    name = unquote(Path(urlparse(url).path).name)
+    name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name).strip(" .")
+    return name or "download"
+
+
 def parse_commands(text, outdir):
-    result=[]; lines=[]; buf=""
+    """Parse pasted curl commands and standalone HTTP(S) URLs."""
+    result = []
+    lines = []
+    buf = ""
     for raw in text.splitlines():
-        s=raw.rstrip()
-        if s.endswith("^") or s.endswith("\\"): buf += s[:-1]+" "
-        else: lines.append(buf+s); buf=""
-    if buf: lines.append(buf)
+        s = raw.rstrip()
+        if s.endswith("^") or s.endswith("\\"):
+            buf += s[:-1] + " "
+        else:
+            lines.append(buf + s)
+            buf = ""
+    if buf:
+        lines.append(buf)
+
     for line in lines:
-        line=line.strip()
-        if not line: continue
-        if line.upper()=="END": break
-        args=shlex.split(line, posix=True)
-        if not args or Path(args[0]).name.lower() not in ("curl","curl.exe"):
-            raise ValueError("仅支持 curl / curl.exe 命令："+line[:80])
-        url=out=""; headers={}; i=1
-        while i<len(args):
-            a=args[i]
-            if a in ("-o","--output","-H","--header","-A","--user-agent","-e","--referer","-b","--cookie","-u","--url"):
-                i+=1
-                if i>=len(args): raise ValueError(f"参数 {a} 缺少值")
-                v=args[i]
-                if a in ("-o","--output"): out=v
-                elif a in ("-H","--header"):
-                    k,sep,val=v.partition(":")
-                    if sep: headers[k.strip()]=val.strip()
-                elif a in ("-A","--user-agent"): headers["User-Agent"]=v
-                elif a in ("-e","--referer"): headers["Referer"]=v
-                elif a in ("-b","--cookie"): headers["Cookie"]=v
-                else: url=v
-            elif a.startswith("--output="): out=a.split("=",1)[1]
-            elif a.startswith("--url="): url=a.split("=",1)[1]
-            elif a.startswith("http://") or a.startswith("https://"): url=a
-            i+=1
-        if not url: raise ValueError("curl 命令中未找到 URL")
-        if not out:
-            out=unquote(Path(urlparse(url).path).name) or "download"
-            out=re.sub(r'[<>:"/\\|?*\x00-\x1f]',"_",out).strip(" .") or "download"
-        p=Path(out); p=p if p.is_absolute() else Path(outdir)/p
-        result.append(Task(url,str(p),headers))
+        line = line.strip()
+        if not line:
+            continue
+        if line.upper() == "END":
+            break
+
+        # A standalone URL is a valid task; infer its filename from the URL path.
+        try:
+            direct_args = shlex.split(line, posix=True)
+        except ValueError as exc:
+            raise ValueError(f"命令引号格式错误：{exc}") from exc
+        if len(direct_args) == 1 and direct_args[0].lower().startswith(("http://", "https://")):
+            url = direct_args[0]
+            output = _default_output_name(url)
+            target = Path(output)
+            target = target if target.is_absolute() else Path(outdir) / target
+            result.append(Task(url, str(target)))
+            continue
+
+        try:
+            args = shlex.split(line, posix=True)
+        except ValueError as exc:
+            raise ValueError(f"curl 命令引号格式错误：{exc}") from exc
+        if not args or Path(args[0]).name.lower() not in ("curl", "curl.exe"):
+            raise ValueError("请输入完整的 HTTP(S) URL 或 curl / curl.exe 命令：" + line[:100])
+
+        url = ""
+        output = ""
+        headers = {}
+        i = 1
+        value_options = ("-o", "--output", "-H", "--header", "-A", "--user-agent",
+                         "-e", "--referer", "-b", "--cookie", "-u", "--user", "--url")
+        while i < len(args):
+            arg = args[i]
+            if arg in value_options:
+                i += 1
+                if i >= len(args):
+                    raise ValueError(f"参数 {arg} 缺少值")
+                value = args[i]
+                if arg in ("-o", "--output"):
+                    output = value
+                elif arg in ("-H", "--header"):
+                    key, sep, val = value.partition(":")
+                    if sep:
+                        headers[key.strip()] = val.strip()
+                elif arg in ("-A", "--user-agent"):
+                    headers["User-Agent"] = value
+                elif arg in ("-e", "--referer"):
+                    headers["Referer"] = value
+                elif arg in ("-b", "--cookie"):
+                    headers["Cookie"] = value
+                elif arg in ("-u", "--user"):
+                    import base64
+                    headers["Authorization"] = "Basic " + base64.b64encode(value.encode()).decode()
+                elif arg == "--url":
+                    url = value
+            elif arg.startswith("--output="):
+                output = arg.split("=", 1)[1]
+            elif arg.startswith("--url="):
+                url = arg.split("=", 1)[1]
+            elif arg.lower().startswith(("http://", "https://")):
+                url = arg
+            i += 1
+
+        if not url:
+            raise ValueError("curl 命令中未找到 URL")
+        if not output:
+            output = _default_output_name(url)
+        target = Path(output)
+        target = target if target.is_absolute() else Path(outdir) / target
+        result.append(Task(url, str(target), headers))
     return result
 
 def download(task, retries, timeout):
@@ -159,34 +213,73 @@ def run(tasks,jobs,retries,timeout):
     console.print(f"\n完成 {sum(t.status=='已完成' for t in tasks)} · 跳过 {sum(t.status=='已跳过' for t in tasks)} · 失败 {sum(t.status=='下载失败' for t in tasks)}")
 
 def main():
-    ap=argparse.ArgumentParser(description="FetchFlow CLI 2.1.0 - curl 批量导入、多线程、断点续传")
-    ap.add_argument("-o","--output-dir",default="downloads")
-    ap.add_argument("-j","--jobs",type=int,default=5)
-    ap.add_argument("-r","--retries",type=int,default=3)
-    ap.add_argument("--timeout",type=int,default=30)
-    ap.add_argument("--manifest",default=".fetchflow-tasks.json")
-    ap.add_argument("--resume",action="store_true")
-    ap.add_argument("--version",action="version",version="FetchFlow CLI 2.1.0")
-    a=ap.parse_args()
-    if not 1<=a.jobs<=64 or a.retries<0 or a.timeout<=0: ap.error("jobs 范围 1-64，retries 不得为负，timeout 必须大于 0")
-    out=Path(a.output_dir).expanduser().resolve(); out.mkdir(parents=True,exist_ok=True)
-    manifest=Path(a.manifest).expanduser().resolve()
-    if a.resume:
-        if not manifest.exists(): ap.error(f"任务清单不存在：{manifest}")
-        tasks=restore(manifest); console.print(f"恢复 {len(tasks)} 个任务")
-    else:
-        console.print("[bold cyan]FetchFlow CLI 2.1.0[/bold cyan] · 粘贴 curl 命令，输入 END 结束")
-        lines=[]
-        while True:
-            try: line=input()
-            except EOFError: break
-            if line.strip().upper()=="END": break
-            if not line.strip() and lines: break
-            lines.append(line)
-        tasks=parse_commands("\n".join(lines),out)
-    if not tasks: console.print("[yellow]没有下载任务[/yellow]"); return
-    try: run(tasks,a.jobs,a.retries,a.timeout)
-    except KeyboardInterrupt: console.print("\n[yellow]已中断；.part 文件保留，下次使用 --resume 继续[/yellow]")
-    finally: save_manifest(manifest,tasks); console.print(f"[dim]任务清单：{manifest}[/dim]")
+    ap = argparse.ArgumentParser(
+        description="FetchFlow CLI 2.1.1 - 直接输入 URL 或粘贴 curl 命令"
+    )
+    ap.add_argument("-o", "--output-dir", default="downloads")
+    ap.add_argument("-j", "--jobs", type=int, default=5)
+    ap.add_argument("-r", "--retries", type=int, default=3)
+    ap.add_argument("--timeout", type=int, default=30)
+    ap.add_argument("--manifest", default=".fetchflow-tasks.json")
+    ap.add_argument("--resume", action="store_true")
+    ap.add_argument("--version", action="version", version="FetchFlow CLI 2.1.1")
+    a = ap.parse_args()
 
-if __name__=="__main__": main()
+    if not 1 <= a.jobs <= 64 or a.retries < 0 or a.timeout <= 0:
+        ap.error("jobs 范围 1-64，retries 不得为负，timeout 必须大于 0")
+
+    out = Path(a.output_dir).expanduser().resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    manifest = Path(a.manifest).expanduser().resolve()
+
+    if a.resume:
+        if not manifest.exists():
+            ap.error(f"任务清单不存在：{manifest}")
+        tasks = restore(manifest)
+        console.print(f"[cyan]恢复 {len(tasks)} 个任务[/cyan]")
+    else:
+        console.print("[bold cyan]FetchFlow CLI 2.1.1[/bold cyan]")
+        console.print("直接粘贴下载 URL，或粘贴完整 curl / curl.exe 命令。")
+        console.print("支持连续粘贴多条命令；空行不会结束输入。")
+        console.print("输入 [bold green]END[/bold green] 开始下载，输入 [bold red]EXIT[/bold red] 取消。")
+        console.print(f"下载目录：[dim]{out}[/dim]\\n")
+
+        lines = []
+        while True:
+            try:
+                line = console.input("[green]FetchFlow > [/green]")
+            except (EOFError, KeyboardInterrupt):
+                console.print("\\n[yellow]已取消输入，未启动下载。[/yellow]")
+                return
+            command = line.strip()
+            if command.upper() == "END":
+                break
+            if command.upper() == "EXIT":
+                console.print("[yellow]已取消任务。[/yellow]")
+                return
+            lines.append(line)
+
+        try:
+            tasks = parse_commands("\\n".join(lines), out)
+        except ValueError as exc:
+            console.print(f"[bold red]输入解析失败：{exc}[/bold red]")
+            console.print("[dim]请检查 URL 或 curl 命令格式，然后重新启动程序。[/dim]")
+            return
+
+    if not tasks:
+        console.print("[yellow]没有识别到下载任务。[/yellow]")
+        return
+
+    console.print(f"[bold green]已识别 {len(tasks)} 个下载任务[/bold green]")
+    console.print(f"并发数：{a.jobs} · 重试次数：{a.retries}\\n")
+    try:
+        run(tasks, a.jobs, a.retries, a.timeout)
+    except KeyboardInterrupt:
+        console.print("\\n[yellow]收到中断信号；已写入的 .part 文件会保留，可使用 --resume 恢复。[/yellow]")
+    finally:
+        save_manifest(manifest, tasks)
+        console.print(f"[dim]任务清单：{manifest}[/dim]")
+
+
+if __name__ == "__main__":
+    main()
