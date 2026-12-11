@@ -136,6 +136,12 @@ class StabilityTests(unittest.TestCase):
         def iter_content(self, chunk_size):
             yield from self.chunks
 
+    def test_error_redacts_signed_url_parameters(self):
+        message = _safe_error("failed https://example.com/a?access_token=secret&sign=signature")
+        self.assertNotIn("secret", message)
+        self.assertNotIn("signature", message)
+        self.assertIn("[REDACTED]", message)
+
     def test_duplicate_output_paths_are_rejected(self):
         with tempfile.TemporaryDirectory() as tmp:
             tasks = [
