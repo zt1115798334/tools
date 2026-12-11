@@ -437,6 +437,7 @@ def _record_preflight_response(task, response):
 def preflight(task, timeout=30):
     """Inspect a URL without downloading its body; transient failures remain eligible."""
     task.preflight_status = "预检中"
+    task.status = "预检中"
     headers = dict(task.headers)
     headers["Accept-Encoding"] = "identity"
     response = None
@@ -449,6 +450,7 @@ def preflight(task, timeout=30):
                 response.raise_for_status()
                 _record_preflight_response(task, response)
                 task.preflight_status = "预检通过"
+                task.status = "预检通过"
                 return True
         except requests.exceptions.RequestException:
             pass
@@ -471,15 +473,18 @@ def preflight(task, timeout=30):
             task.supports_range = False
         _record_preflight_response(task, response)
         task.preflight_status = "预检通过"
+        task.status = "预检通过"
         return True
     except requests.exceptions.HTTPError as exc:
         status = getattr(getattr(exc, "response", None), "status_code", None)
         if status in (403, 404):
             task.preflight_status = "预检失败"
+            task.status = "预检失败"
             task.preflight_error = "HTTP {}：服务器拒绝访问或资源不存在；链接可能过期或需要授权".format(status)
             task.error = task.preflight_error
             return False
         task.preflight_status = "预检未知（继续下载）"
+        task.status = "预检未知（继续下载）"
         task.preflight_error = _safe_error(exc)
         return True
     except requests.exceptions.RequestException as exc:
