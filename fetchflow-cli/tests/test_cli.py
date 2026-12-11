@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from fetchflow_cli.main import (
-    Task, _safe_error, download, parse_commands, progress_bar, restore, save_manifest,
+    Task, _safe_error, download, parse_commands, overall_progress, progress_bar, restore, save_manifest,
     validate_unique_outputs,
 )
 
@@ -18,6 +18,14 @@ class ProgressBarTests(unittest.TestCase):
         self.assertIn("50.0%", rendered)
         self.assertIn("█████", rendered)
         self.assertIn("░░░░░", rendered)
+
+    def test_overall_progress_uses_tasks_with_known_total(self):
+        tasks = [
+            Task("https://example.com/a", "a", downloaded=50, total=100),
+            Task("https://example.com/b", "b", downloaded=25, total=100),
+            Task("https://example.com/c", "c", downloaded=100),
+        ]
+        self.assertEqual(overall_progress(tasks), 37.5)
 
     def test_progress_bar_handles_unknown_total(self):
         task = Task("https://example.com/file.bin", "file.bin", downloaded=1024)
