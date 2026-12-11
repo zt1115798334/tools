@@ -242,7 +242,7 @@ def main():
                 try:
                     output_input = console.input("[cyan]请输入下载保存目录：[/cyan]").strip()
                 except (EOFError, KeyboardInterrupt):
-                    console.print("\\n[yellow]已取消输入，未启动下载。[/yellow]")
+                    console.print("\n[yellow]已取消输入，未启动下载。[/yellow]")
                     return
                 output_input = output_input.strip('"').strip("\'").strip()
                 if not output_input:
