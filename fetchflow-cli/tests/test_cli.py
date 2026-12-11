@@ -116,7 +116,7 @@ class InputAutoDetectionTests(unittest.TestCase):
                 'curl.exe -L "https://example.com/a.zip" -o "folder\\child file.zip"',
                 Path(tmp),
             )
-            self.assertIn("folder\\\\child file.zip", tasks[0].output)
+            self.assertIn(r"folder\\child file.zip", tasks[0].output)
 
     def test_curl_multiple_urls_create_multiple_tasks(self):
         with tempfile.TemporaryDirectory() as tmp:
