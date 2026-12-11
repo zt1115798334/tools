@@ -1,5 +1,5 @@
 from __future__ import annotations
-import argparse, hashlib, hmac, json, os, random, re, shlex, time
+import argparse, hashlib, hmac, json, os, random, re, shlex, sys, time
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from email.message import Message
@@ -24,6 +24,8 @@ class Task:
     headers: dict[str, str] = field(default_factory=dict)
     checksum_algorithm: str = ""
     checksum_expected: str = ""
+    task_id: int = 0
+    priority: int = 0
     preflight_status: str = ""
     preflight_error: str = ""
     remote_filename: str = ""
@@ -697,7 +699,7 @@ def table(tasks, jobs):
 
 def save_manifest(path, tasks):
     data = [
-        {"url": task.url, "output": task.output, "headers": task.headers, "checksum_algorithm": task.checksum_algorithm, "checksum_expected": task.checksum_expected, "error": _safe_error(task.error)}
+        {"id": task.task_id, "priority": task.priority, "url": task.url, "output": task.output, "headers": task.headers, "checksum_algorithm": task.checksum_algorithm, "checksum_expected": task.checksum_expected, "error": _safe_error(task.error)}
         for task in tasks
     ]
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -739,7 +741,13 @@ def restore(path):
                 raise ValueError("任务清单第 {} 项校验摘要无效".format(index))
         elif checksum_expected:
             raise ValueError("任务清单第 {} 项缺少校验算法".format(index))
-        task = Task(url, output, headers, checksum_algorithm=checksum_algorithm, checksum_expected=checksum_expected, error=_safe_error(item.get("error", "")))
+        task_id = item.get("id", index)
+        priority = item.get("priority", 0)
+        if not isinstance(task_id, int) or isinstance(task_id, bool) or task_id < 1:
+            raise ValueError("任务清单第 {} 项任务 ID 无效".format(index))
+        if not isinstance(priority, int) or isinstance(priority, bool) or not -1000 <= priority <= 1000:
+            raise ValueError("任务清单第 {} 项优先级无效（范围 -1000 至 1000）".format(index))
+        task = Task(url, output, headers, checksum_algorithm=checksum_algorithm, checksum_expected=checksum_expected, task_id=task_id, priority=priority, error=_safe_error(item.get("error", "")))
         target = Path(task.output)
         part = Path(task.output + ".part")
         if target.exists():
@@ -794,7 +802,7 @@ def run(tasks, jobs, retries, timeout, retry_forever=True):
 
 def main():
     ap = argparse.ArgumentParser(
-        description="FetchFlow CLI 2.2.1 - 下载链接预检与网络恢复增强的批量命令行下载器"
+        description="FetchFlow CLI 2.2.2 - 任务队列管理与下载链接预检的批量命令行下载器"
     )
     ap.add_argument("-o", "--output-dir", default=None, help="下载目录；不指定时启动后手动输入")
     ap.add_argument("-j", "--jobs", type=int, default=5)
@@ -809,8 +817,12 @@ def main():
     checksum_group.add_argument("--checksum-file", help="标准 md5sum/sha256sum 格式校验文件，支持批量任务")
     ap.add_argument("--manifest", default=".fetchflow-tasks.json")
     ap.add_argument("--resume", action="store_true")
+    ap.add_argument("--list-tasks", action="store_true", help="显示任务清单中的任务及 ID")
+    ap.add_argument("--remove-task", type=int, metavar="ID", help="从任务清单移除指定任务")
+    ap.add_argument("--retry-task", type=int, metavar="ID", help="仅重试任务清单中的指定任务")
+    ap.add_argument("--priority", action="append", default=[], metavar="ID=VALUE", help="设置任务优先级，范围 -1000 至 1000，可重复指定")
     ap.add_argument("--no-preflight", action="store_true", help="跳过下载前链接预检，直接进入下载")
-    ap.add_argument("--version", action="version", version="FetchFlow CLI 2.2.1")
+    ap.add_argument("--version", action="version", version="FetchFlow CLI 2.2.2")
     a = ap.parse_args()
 
     if not 1 <= a.jobs <= 64 or a.retries < 0 or a.timeout <= 0:
