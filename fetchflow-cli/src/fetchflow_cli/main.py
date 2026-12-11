@@ -242,14 +242,14 @@ def main():
         console.print("直接粘贴下载 URL，或粘贴完整 curl / curl.exe 命令。")
         console.print("支持连续粘贴多条命令；空行不会结束输入。")
         console.print("输入 [bold green]END[/bold green] 开始下载，输入 [bold red]EXIT[/bold red] 取消。")
-        console.print(f"下载目录：[dim]{out}[/dim]\\n")
+        console.print(f"下载目录：[dim]{out}[/dim]\n")
 
         lines = []
         while True:
             try:
                 line = console.input("[green]FetchFlow > [/green]")
             except (EOFError, KeyboardInterrupt):
-                console.print("\\n[yellow]已取消输入，未启动下载。[/yellow]")
+                console.print("\n[yellow]已取消输入，未启动下载。[/yellow]")
                 return
             command = line.strip()
             if command.upper() == "END":
@@ -260,7 +260,7 @@ def main():
             lines.append(line)
 
         try:
-            tasks = parse_commands("\\n".join(lines), out)
+            tasks = parse_commands("\n".join(lines), out)
         except ValueError as exc:
             console.print(f"[bold red]输入解析失败：{exc}[/bold red]")
             console.print("[dim]请检查 URL 或 curl 命令格式，然后重新启动程序。[/dim]")
@@ -271,11 +271,11 @@ def main():
         return
 
     console.print(f"[bold green]已识别 {len(tasks)} 个下载任务[/bold green]")
-    console.print(f"并发数：{a.jobs} · 重试次数：{a.retries}\\n")
+    console.print(f"并发数：{a.jobs} · 重试次数：{a.retries}\n")
     try:
         run(tasks, a.jobs, a.retries, a.timeout)
     except KeyboardInterrupt:
-        console.print("\\n[yellow]收到中断信号；已写入的 .part 文件会保留，可使用 --resume 恢复。[/yellow]")
+        console.print("\n[yellow]收到中断信号；已写入的 .part 文件会保留，可使用 --resume 恢复。[/yellow]")
     finally:
         save_manifest(manifest, tasks)
         console.print(f"[dim]任务清单：{manifest}[/dim]")
