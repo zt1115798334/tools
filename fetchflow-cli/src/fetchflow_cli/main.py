@@ -462,13 +462,20 @@ def size(n):
         if x<1024 or u=="TB": return f"{x:.1f}{u}" if u!="B" else f"{int(x)}B"
         x/=1024
 
+def progress_bar(task, width=20):
+    if not task.total:
+        return "[yellow]{} · 总量未知[/yellow]".format(size(task.downloaded)) if task.downloaded else "[dim]等待响应…[/dim]"
+    ratio = min(max(task.downloaded / task.total, 0.0), 1.0)
+    filled = min(width, int(ratio * width))
+    color = "green" if task.status in ("已完成", "已跳过") else "cyan"
+    return "[{}]{}[/]{} [bold {}]{:5.1f}%[/]".format(color, "█" * filled, "░" * (width - filled), color, ratio * 100)
+
+
 def table(tasks, jobs):
     t=Table(title="FetchFlow CLI · 多线程下载",box=box.ROUNDED,expand=True)
-    for name,kw in [("文件",{"ratio":3}),("状态",{}),("进度",{"ratio":2}),("已下载 / 总量",{"justify":"right"}),("速度",{"justify":"right"}),("ETA",{"justify":"right"})]: t.add_column(name,**kw)
+    for name,kw in [("文件",{"ratio":3}),("状态",{}),("下载进度",{"ratio":3,"min_width":28}),("已下载 / 总量",{"justify":"right"}),("速度",{"justify":"right"}),("ETA",{"justify":"right"})]: t.add_column(name,**kw)
     for x in tasks:
-        pct=x.percent
-        bar="—" if not x.total else f"{pct:5.1f}%"
-        t.add_row(Path(x.output).name,x.status,bar,f"{size(x.downloaded)} / {size(x.total) if x.total else '未知'}",f"{size(int(x.speed))}/s" if x.speed else "—",x.eta)
+        t.add_row(Path(x.output).name,x.status,progress_bar(x),f"{size(x.downloaded)} / {size(x.total) if x.total else '未知'}",f"{size(int(x.speed))}/s" if x.speed else "—",x.eta)
     t.caption=f"任务 {len(tasks)} 项 · 并发 {jobs} · 总速度 {size(int(sum(x.speed for x in tasks)))}/s"
     return t
 
@@ -560,7 +567,7 @@ def run(tasks, jobs, retries, timeout, retry_forever=True):
 
 def main():
     ap = argparse.ArgumentParser(
-        description="FetchFlow CLI 2.1.8 - 网络恢复增强的批量命令行下载器"
+        description="FetchFlow CLI 2.1.9 - 网络恢复增强的批量命令行下载器"
     )
     ap.add_argument("-o", "--output-dir", default=None, help="下载目录；不指定时启动后手动输入")
     ap.add_argument("-j", "--jobs", type=int, default=5)
@@ -571,7 +578,7 @@ def main():
     retry_group.add_argument("--no-retry-forever", dest="retry_forever", action="store_false", help="达到 -r 重试次数后停止")
     ap.add_argument("--manifest", default=".fetchflow-tasks.json")
     ap.add_argument("--resume", action="store_true")
-    ap.add_argument("--version", action="version", version="FetchFlow CLI 2.1.8")
+    ap.add_argument("--version", action="version", version="FetchFlow CLI 2.1.9")
     a = ap.parse_args()
 
     if not 1 <= a.jobs <= 64 or a.retries < 0 or a.timeout <= 0:
@@ -588,7 +595,7 @@ def main():
             ap.error(str(exc))
         console.print(f"[cyan]恢复 {len(tasks)} 个任务[/cyan]")
     else:
-        console.print("[bold cyan]FetchFlow CLI 2.1.8[/bold cyan]")
+        console.print("[bold cyan]FetchFlow CLI 2.1.9[/bold cyan]")
         if a.output_dir is None:
             while True:
                 try:
