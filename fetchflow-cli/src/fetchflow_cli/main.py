@@ -917,6 +917,8 @@ def main():
                 console.print("[green]已移除任务 #{}：{}[/green]".format(removed.task_id, Path(removed.output).name))
                 return 0
             if a.list_tasks:
+                if a.priority:
+                    save_manifest(manifest, managed_tasks)
                 console.print(task_list_table(managed_tasks))
                 return 0
             if a.retry_task is not None:
@@ -952,14 +954,14 @@ def main():
             ap.error(str(exc))
         console.print(f"[cyan]恢复 {len(tasks)} 个任务[/cyan]")
     else:
-        console.print("[bold cyan]FetchFlow CLI 2.2.1[/bold cyan]")
+        console.print("[bold cyan]FetchFlow CLI 2.2.2[/bold cyan]")
         if a.output_dir is None:
             while True:
                 try:
                     output_input = console.input("[cyan]请输入下载保存目录：[/cyan]").strip()
                 except (EOFError, KeyboardInterrupt):
                     console.print("\n[yellow]已取消输入，未启动下载。[/yellow]")
-                    return
+                    return 130
                 output_input = output_input.strip('"').strip("\'").strip()
                 if not output_input:
                     console.print("[yellow]下载目录不能为空，请重新输入。[/yellow]")
@@ -976,7 +978,7 @@ def main():
                 out.mkdir(parents=True, exist_ok=True)
             except OSError as exc:
                 console.print(f"[bold red]无法创建下载目录：{exc}[/bold red]")
-                return
+                return 2
         console.print(f"[green]下载目录已设置：[/green][bold]{out}[/bold]")
         console.print("直接粘贴下载 URL，或粘贴完整 curl / curl.exe 命令。")
         console.print("支持连续粘贴多条命令；空行不会结束输入。")
@@ -1056,14 +1058,17 @@ def main():
             task.preflight_status = "预检跳过"
     retry_label = "开启" if a.retry_forever else "关闭"
     console.print(f"并发数：{a.jobs} · 连续重试上限：{a.retries}（持续恢复：{retry_label}）\n")
+    interrupted = False
     try:
         run(tasks, a.jobs, a.retries, a.timeout, a.retry_forever)
     except KeyboardInterrupt:
+        interrupted = True
         console.print("\n[yellow]收到中断信号；已写入的 .part 文件会保留，可使用 --resume 恢复。[/yellow]")
     finally:
         save_manifest(manifest, tasks)
         console.print(f"[dim]任务清单：{manifest}[/dim]")
+    return 130 if interrupted else task_exit_code(tasks)
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
