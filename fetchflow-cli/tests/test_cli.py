@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from fetchflow_cli.main import (
-    Task, _safe_error, download, parse_commands, overall_progress, progress_bar, restore, save_manifest,
+    Task, _safe_error, download, parse_commands, overall_progress, progress_bar, speed_graph, restore, save_manifest,
     validate_unique_outputs,
 )
 
@@ -30,6 +30,25 @@ class ProgressBarTests(unittest.TestCase):
     def test_progress_bar_handles_unknown_total(self):
         task = Task("https://example.com/file.bin", "file.bin", downloaded=1024)
         self.assertIn("总量未知", progress_bar(task))
+
+
+class SpeedGraphTests(unittest.TestCase):
+    def test_speed_graph_renders_recent_samples(self):
+        task = Task("https://example.com/file.bin", "file.bin", speed_history=[0, 50, 100])
+        rendered = speed_graph(task, width=3)
+        self.assertIn("▁▄█", rendered)
+
+    def test_speed_graph_handles_no_samples(self):
+        task = Task("https://example.com/file.bin", "file.bin")
+        self.assertIn("—", speed_graph(task))
+
+    def test_speed_sampling_keeps_only_twelve_points(self):
+        task = Task("https://example.com/file.bin", "file.bin")
+        task.speed_history = list(range(12))
+        task._sample_time -= 1
+        task.downloaded = 100
+        task.sample()
+        self.assertEqual(len(task.speed_history), 12)
 
 
 class InputAutoDetectionTests(unittest.TestCase):
