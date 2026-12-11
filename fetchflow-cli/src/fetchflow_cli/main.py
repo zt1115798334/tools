@@ -1,5 +1,5 @@
 from __future__ import annotations
-import argparse, json, os, random, re, shlex, time
+import argparse, hashlib, hmac, json, os, random, re, shlex, time
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from concurrent.futures import ThreadPoolExecutor
@@ -21,6 +21,8 @@ class Task:
     url: str
     output: str
     headers: dict[str, str] = field(default_factory=dict)
+    checksum_algorithm: str = ""
+    checksum_expected: str = ""
     status: str = "等待中"
     downloaded: int = 0
     total: int = 0
@@ -338,13 +340,77 @@ def _retry_delay(exc, attempt):
     return base + random.uniform(0.0, min(base * 0.2, 5.0))
 
 
+def _checksum_error(algorithm, expected, actual):
+    return "{} 校验失败：期望 {}，实际 {}".format(algorithm.upper(), expected, actual)
+
+def _calculate_checksum(path, algorithm):
+    digest = hashlib.new(algorithm)
+    with Path(path).open("rb") as file:
+        for chunk in iter(lambda: file.read(CHUNK), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+def _verify_checksum(path, algorithm, expected):
+    if not algorithm:
+        return True, ""
+    actual = _calculate_checksum(path, algorithm)
+    if hmac.compare_digest(actual.lower(), expected.lower()):
+        return True, actual
+    return False, _checksum_error(algorithm, expected, actual)
+
+def load_checksum_file(path):
+    """Read md5sum/sha256sum-compatible checksum lines."""
+    checksums = {}
+    try:
+        lines = Path(path).read_text(encoding="utf-8-sig").splitlines()
+    except (OSError, UnicodeError) as exc:
+        raise ValueError("无法读取校验文件：{}".format(exc)) from exc
+    for number, line in enumerate(lines, start=1):
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        match = re.fullmatch(r"([0-9a-fA-F]{32}|[0-9a-fA-F]{64})[ \\t]+[* ]?(.+)", line)
+        if not match:
+            raise ValueError("校验文件第 {} 行格式无效，应为 MD5/SHA256 摘要和文件名".format(number))
+        digest, filename = match.groups()
+        filename = filename.replace("\\\\", "/").rsplit("/", 1)[-1]
+        algorithm = "md5" if len(digest) == 32 else "sha256"
+        if filename in checksums:
+            raise ValueError("校验文件中存在重复文件名：{}".format(filename))
+        checksums[filename] = (algorithm, digest.lower())
+    if not checksums:
+        raise ValueError("校验文件中没有有效的 MD5/SHA256 记录")
+    return checksums
+
+def apply_checksums(tasks, checksum_file=None, algorithm=None, expected=None):
+    if checksum_file:
+        checksums = load_checksum_file(checksum_file)
+        for task in tasks:
+            filename = Path(task.output).name
+            if filename not in checksums:
+                raise ValueError("校验文件中找不到任务文件：{}".format(filename))
+            task.checksum_algorithm, task.checksum_expected = checksums[filename]
+    elif algorithm and expected:
+        if len(tasks) != 1:
+            raise ValueError("--md5/--sha256 直接校验值一次只能用于一个下载任务；批量任务请使用 --checksum-file")
+        tasks[0].checksum_algorithm = algorithm
+        tasks[0].checksum_expected = expected.lower()
+
 def download(task, retries, timeout, stop_event=None, retry_forever=True):
     target = Path(task.output)
     target.parent.mkdir(parents=True, exist_ok=True)
     part = Path(str(target) + ".part")
     if target.exists():
-        task.status = "已跳过"
         task.downloaded = task.total = target.stat().st_size
+        if task.checksum_algorithm:
+            valid, detail = _verify_checksum(target, task.checksum_algorithm, task.checksum_expected)
+            if not valid:
+                task.status = "校验失败"
+                task.error = detail
+                return
+            task.status = "已跳过（校验通过）"
+        else:
+            task.status = "已跳过"
         return
 
     attempt = 0
@@ -366,10 +432,18 @@ def download(task, retries, timeout, stop_event=None, retry_forever=True):
                 if offset and resp.status_code == 416:
                     match = re.fullmatch(r"bytes \*/(\d+)", resp.headers.get("Content-Range", "").strip())
                     if match and int(match.group(1)) == offset:
+                        valid, detail = _verify_checksum(part, task.checksum_algorithm, task.checksum_expected)
+                        if not valid:
+                            task.status = "校验失败"
+                            task.error = detail
+                            task.downloaded = task.total = offset
+                            task.speed = 0
+                            return
                         os.replace(part, target)
                         task.status = "已完成"
                         task.downloaded = task.total = offset
                         task.speed = 0
+                        task.error = ""
                         return
                     part.unlink(missing_ok=True)
                     task.downloaded = 0
@@ -432,6 +506,13 @@ def download(task, retries, timeout, stop_event=None, retry_forever=True):
                         "长度校验失败：{}/{}".format(actual, expected_total)
                     )
 
+                valid, detail = _verify_checksum(part, task.checksum_algorithm, task.checksum_expected)
+                if not valid:
+                    task.status = "校验失败"
+                    task.error = detail
+                    task.downloaded = task.total = actual
+                    task.speed = 0
+                    return
                 os.replace(part, target)
                 task.downloaded = task.total = actual
                 task.status = "已完成"
@@ -509,7 +590,7 @@ def table(tasks, jobs):
 
 def save_manifest(path, tasks):
     data = [
-        {"url": task.url, "output": task.output, "headers": task.headers, "error": _safe_error(task.error)}
+        {"url": task.url, "output": task.output, "headers": task.headers, "checksum_algorithm": task.checksum_algorithm, "checksum_expected": task.checksum_expected, "error": _safe_error(task.error)}
         for task in tasks
     ]
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -541,7 +622,17 @@ def restore(path):
         ):
             raise ValueError("任务清单第 {} 项请求头格式无效".format(index))
 
-        task = Task(url, output, headers, error=_safe_error(item.get("error", "")))
+        checksum_algorithm = item.get("checksum_algorithm", "")
+        checksum_expected = item.get("checksum_expected", "")
+        if checksum_algorithm not in ("", "md5", "sha256"):
+            raise ValueError("任务清单第 {} 项校验算法无效".format(index))
+        if checksum_algorithm:
+            digest_length = 32 if checksum_algorithm == "md5" else 64
+            if not isinstance(checksum_expected, str) or len(checksum_expected) != digest_length or not re.fullmatch(r"[0-9a-fA-F]+", checksum_expected):
+                raise ValueError("任务清单第 {} 项校验摘要无效".format(index))
+        elif checksum_expected:
+            raise ValueError("任务清单第 {} 项缺少校验算法".format(index))
+        task = Task(url, output, headers, checksum_algorithm=checksum_algorithm, checksum_expected=checksum_expected, error=_safe_error(item.get("error", "")))
         target = Path(task.output)
         part = Path(task.output + ".part")
         if target.exists():
@@ -595,7 +686,7 @@ def run(tasks, jobs, retries, timeout, retry_forever=True):
 
 def main():
     ap = argparse.ArgumentParser(
-        description="FetchFlow CLI 2.1.10 - 网络恢复增强的批量命令行下载器"
+        description="FetchFlow CLI 2.2.0 - 网络恢复增强的批量命令行下载器"
     )
     ap.add_argument("-o", "--output-dir", default=None, help="下载目录；不指定时启动后手动输入")
     ap.add_argument("-j", "--jobs", type=int, default=5)
@@ -604,9 +695,13 @@ def main():
     retry_group = ap.add_mutually_exclusive_group()
     retry_group.add_argument("--retry-forever", dest="retry_forever", action="store_true", default=True, help="临时网络故障时持续重试，默认开启")
     retry_group.add_argument("--no-retry-forever", dest="retry_forever", action="store_false", help="达到 -r 重试次数后停止")
+    checksum_group = ap.add_mutually_exclusive_group()
+    checksum_group.add_argument("--sha256", help="单个下载任务的预期 SHA256 摘要")
+    checksum_group.add_argument("--md5", help="单个下载任务的预期 MD5 摘要")
+    checksum_group.add_argument("--checksum-file", help="标准 md5sum/sha256sum 格式校验文件，支持批量任务")
     ap.add_argument("--manifest", default=".fetchflow-tasks.json")
     ap.add_argument("--resume", action="store_true")
-    ap.add_argument("--version", action="version", version="FetchFlow CLI 2.1.10")
+    ap.add_argument("--version", action="version", version="FetchFlow CLI 2.2.0")
     a = ap.parse_args()
 
     if not 1 <= a.jobs <= 64 or a.retries < 0 or a.timeout <= 0:
@@ -623,7 +718,7 @@ def main():
             ap.error(str(exc))
         console.print(f"[cyan]恢复 {len(tasks)} 个任务[/cyan]")
     else:
-        console.print("[bold cyan]FetchFlow CLI 2.1.10[/bold cyan]")
+        console.print("[bold cyan]FetchFlow CLI 2.2.0[/bold cyan]")
         if a.output_dir is None:
             while True:
                 try:
@@ -686,6 +781,16 @@ def main():
         return
 
     try:
+        if a.sha256:
+            if not re.fullmatch(r"[0-9a-fA-F]{64}", a.sha256):
+                raise ValueError("--sha256 必须是 64 位十六进制摘要")
+            apply_checksums(tasks, algorithm="sha256", expected=a.sha256)
+        elif a.md5:
+            if not re.fullmatch(r"[0-9a-fA-F]{32}", a.md5):
+                raise ValueError("--md5 必须是 32 位十六进制摘要")
+            apply_checksums(tasks, algorithm="md5", expected=a.md5)
+        elif a.checksum_file:
+            apply_checksums(tasks, checksum_file=a.checksum_file)
         validate_unique_outputs(tasks)
     except ValueError as exc:
         console.print(f"[bold red]任务检查失败：{exc}[/bold red]")
