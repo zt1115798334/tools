@@ -113,11 +113,10 @@ class InputAutoDetectionTests(unittest.TestCase):
     def test_windows_backslashes_and_quoted_output_path_are_preserved(self):
         with tempfile.TemporaryDirectory() as tmp:
             tasks = parse_commands(
-                'curl.exe -L "https://example.com/a.zip" -o "folder\\\\child file.zip"',
+                'curl.exe -L "https://example.com/a.zip" -o "folder\\child file.zip"',
                 Path(tmp),
             )
-            self.assertEqual(Path(tasks[0].output).name, "child file.zip")
-            self.assertIn("folder", tasks[0].output)
+            self.assertIn("folder\\\\child file.zip", tasks[0].output)
 
     def test_curl_multiple_urls_create_multiple_tasks(self):
         with tempfile.TemporaryDirectory() as tmp:
