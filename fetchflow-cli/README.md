@@ -1,4 +1,4 @@
-# FetchFlow CLI 2.2.1
+# FetchFlow CLI 2.2.2
 
 Python 多线程命令行下载器：启动时手动指定保存目录，自动识别 HTTP(S) 链接、curl/curl.exe 和 aria2c 命令，支持批量并发、实时进度、断点续传、临时网络故障持续重试和任务恢复。2.1.6 完善 Windows 命令解析与 curl 多 URL 支持；2.1.5 增加重复目标检测、严格 Range 校验、原子任务清单写入及中断协作处理。
 
@@ -49,6 +49,36 @@ python -m fetchflow_cli.main --resume
 fetchflow --no-preflight
 ```
 
+## 任务队列管理（2.2.2）
+
+任务 ID 会写入任务清单并保持稳定；优先级也会持久化。优先级数值越大，越先提交到下载线程池；相同优先级按任务 ID 排序。优先级范围为 -1000 至 1000，默认 0。
+
+```powershell
+# 查看任务 ID、优先级、状态、已下载量和错误
+fetchflow --manifest .\.fetchflow-tasks.json --list-tasks
+
+# 设置任务优先级（可重复指定多个任务）
+fetchflow --manifest .\.fetchflow-tasks.json --priority 3=100 --priority 5=-10
+
+# 仅重试指定任务；如果存在 .part 文件，会按原有断点续传逻辑继续
+fetchflow --manifest .\.fetchflow-tasks.json --retry-task 3
+
+# 从任务清单移除指定任务
+fetchflow --manifest .\.fetchflow-tasks.json --remove-task 5
+```
+
+`--remove-task` 只移除任务清单记录，不会删除磁盘上的目标文件或 `.part` 临时文件。`--retry-task` 仅启动所选任务，不会重新执行清单中的其他任务。优先级只影响新一轮任务提交顺序，不会抢占已经开始的下载线程。
+
+### 退出码
+
+| 退出码 | 含义 |
+|---|---|
+| `0` | 所有任务成功完成或跳过 |
+| `1` | 存在下载失败、校验失败或预检失败任务 |
+| `2` | 参数、输入或任务清单配置错误 |
+| `130` | 用户取消或按下 Ctrl+C 中断 |
+
+这使 FetchFlow 可以在 PowerShell、CMD 和其他自动化脚本中根据 `$LASTEXITCODE` / `%ERRORLEVEL%` 判断结果。
 ## 文件完整性校验（2.2.0）
 单个任务可提供预期摘要，下载完成后 FetchFlow 会先校验临时文件，再将其移动为最终文件：
 
@@ -83,6 +113,10 @@ fetchflow --checksum-file .\checksums.txt
 | `--md5` | 无 | 单任务预期 MD5 摘要 |
 | `--checksum-file` | 无 | 批量任务校验文件（MD5/SHA256） |
 | `--no-preflight` | 关闭 | 跳过下载前链接预检 |
+| `--list-tasks` | 关闭 | 查看任务清单 |
+| `--remove-task ID` | 无 | 从任务清单移除指定任务，不删除本地文件 |
+| `--retry-task ID` | 无 | 仅重试指定任务并尝试续传 |
+| `--priority ID=VALUE` | 0 | 设置任务优先级，可重复指定；范围 -1000 至 1000 |
 | `--manifest` | `.fetchflow-tasks.json` | 任务清单 |
 | `--resume` | 关闭 | 恢复任务 |
 
