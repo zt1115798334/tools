@@ -489,6 +489,7 @@ def preflight(task, timeout=30):
         return True
     except requests.exceptions.RequestException as exc:
         task.preflight_status = "预检未知（继续下载）"
+        task.status = "预检未知（继续下载）"
         task.preflight_error = _safe_error(exc)
         return True
     finally:
