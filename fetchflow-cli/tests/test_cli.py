@@ -1,8 +1,13 @@
+import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
-from fetchflow_cli.main import parse_commands
+from fetchflow_cli.main import (
+    Task, _safe_error, download, parse_commands, restore, save_manifest,
+    validate_unique_outputs,
+)
 
 
 class InputAutoDetectionTests(unittest.TestCase):
@@ -109,6 +114,110 @@ class InputAutoDetectionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             with self.assertRaises(ValueError):
                 parse_commands("curl -o file.zip", Path(tmp))
+
+
+class StabilityTests(unittest.TestCase):
+    class FakeResponse:
+        def __init__(self, status_code=200, headers=None, chunks=None):
+            self.status_code = status_code
+            self.headers = headers or {}
+            self.chunks = chunks or []
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                raise RuntimeError("HTTP {}".format(self.status_code))
+
+        def iter_content(self, chunk_size):
+            yield from self.chunks
+
+    def test_duplicate_output_paths_are_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tasks = [
+                Task("https://example.com/a", str(Path(tmp) / "same.zip")),
+                Task("https://example.com/b", str(Path(tmp) / "same.zip")),
+            ]
+            with self.assertRaisesRegex(ValueError, "同一目标文件"):
+                validate_unique_outputs(tasks)
+
+    def test_manifest_restore_rejects_corrupt_json(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            manifest = Path(tmp) / "tasks.json"
+            manifest.write_text("{broken", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "JSON 已损坏"):
+                restore(manifest)
+
+    def test_manifest_restore_validates_task_shape(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            manifest = Path(tmp) / "tasks.json"
+            manifest.write_text(json.dumps([{"url": "file:///etc/passwd", "output": "x"}]), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "URL 无效"):
+                restore(manifest)
+
+    def test_manifest_write_is_readable_and_error_is_redacted(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            manifest = Path(tmp) / "tasks.json"
+            task = Task(
+                "https://example.com/file?access_token=secret-value",
+                str(Path(tmp) / "file.bin"),
+                error="request failed access_token=secret-value",
+            )
+            save_manifest(manifest, [task])
+            payload = json.loads(manifest.read_text(encoding="utf-8"))
+            self.assertIn("access_token=secret-value", payload[0]["url"])
+            self.assertNotIn("secret-value", payload[0]["error"])
+            self.assertIn("[REDACTED]", payload[0]["error"])
+
+    def test_download_requests_identity_encoding_and_checks_length(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "file.bin"
+            task = Task("https://example.com/file.bin", str(target))
+            response = self.FakeResponse(
+                headers={"Content-Length": "5", "Content-Encoding": "gzip"},
+                chunks=[b"he", b"llo"],
+            )
+            with patch("fetchflow_cli.main.requests.get", return_value=response) as get:
+                download(task, retries=0, timeout=5)
+            self.assertEqual(task.status, "已完成")
+            self.assertEqual(target.read_bytes(), b"hello")
+            self.assertEqual(get.call_args.kwargs["headers"]["Accept-Encoding"], "identity")
+
+    def test_resume_rejects_mismatched_content_range_start(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "file.bin"
+            Path(str(target) + ".part").write_bytes(b"abc")
+            task = Task("https://example.com/file.bin", str(target))
+            response = self.FakeResponse(
+                status_code=206,
+                headers={"Content-Range": "bytes 2-5/6", "Content-Length": "4"},
+                chunks=[b"defg"],
+            )
+            with patch("fetchflow_cli.main.requests.get", return_value=response):
+                download(task, retries=0, timeout=5)
+            self.assertEqual(task.status, "下载失败")
+            self.assertFalse(target.exists())
+            self.assertTrue(Path(str(target) + ".part").exists())
+
+    def test_server_ignoring_range_restarts_file_instead_of_appending(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "file.bin"
+            Path(str(target) + ".part").write_bytes(b"old-partial")
+            task = Task("https://example.com/file.bin", str(target))
+            response = self.FakeResponse(
+                status_code=200,
+                headers={"Content-Length": "5"},
+                chunks=[b"fresh"],
+            )
+            with patch("fetchflow_cli.main.requests.get", return_value=response):
+                download(task, retries=0, timeout=5)
+            self.assertEqual(task.status, "已完成")
+            self.assertEqual(target.read_bytes(), b"fresh")
+
 
 
 if __name__ == "__main__":
