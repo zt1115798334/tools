@@ -6,9 +6,22 @@ from pathlib import Path
 from unittest.mock import patch
 
 from fetchflow_cli.main import (
-    Task, _safe_error, download, parse_commands, restore, save_manifest,
+    Task, _safe_error, download, parse_commands, progress_bar, restore, save_manifest,
     validate_unique_outputs,
 )
+
+
+class ProgressBarTests(unittest.TestCase):
+    def test_progress_bar_shows_percentage_and_filled_track(self):
+        task = Task("https://example.com/file.bin", "file.bin", downloaded=50, total=100)
+        rendered = progress_bar(task, width=10)
+        self.assertIn("50.0%", rendered)
+        self.assertIn("█████", rendered)
+        self.assertIn("░░░░░", rendered)
+
+    def test_progress_bar_handles_unknown_total(self):
+        task = Task("https://example.com/file.bin", "file.bin", downloaded=1024)
+        self.assertIn("总量未知", progress_bar(task))
 
 
 class InputAutoDetectionTests(unittest.TestCase):
