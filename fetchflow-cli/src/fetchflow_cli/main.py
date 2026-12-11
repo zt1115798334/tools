@@ -689,9 +689,9 @@ def overall_progress(tasks):
 
 def table(tasks, jobs):
     t=Table(title="FetchFlow CLI · 多线程下载",box=box.ROUNDED,expand=True)
-    for name,kw in [("文件",{"ratio":3}),("状态",{}),("下载进度",{"ratio":3,"min_width":28}),("已下载 / 总量",{"justify":"right"}),("速度趋势",{"justify":"center","min_width":8}),("速度",{"justify":"right"}),("ETA",{"justify":"right"})]: t.add_column(name,**kw)
+    for name,kw in [("ID",{"justify":"right"}),("优先级",{"justify":"right"}),("文件",{"ratio":3}),("状态",{}),("下载进度",{"ratio":3,"min_width":28}),("已下载 / 总量",{"justify":"right"}),("速度趋势",{"justify":"center","min_width":8}),("速度",{"justify":"right"}),("ETA",{"justify":"right"})]: t.add_column(name,**kw)
     for x in tasks:
-        t.add_row(Path(x.output).name,x.status,progress_bar(x),f"{size(x.downloaded)} / {size(x.total) if x.total else '未知'}",speed_graph(x),f"{size(int(x.speed))}/s" if x.speed else "—",x.eta)
+        t.add_row(str(x.task_id),str(x.priority),Path(x.output).name,x.status,progress_bar(x),f"{size(x.downloaded)} / {size(x.total) if x.total else '未知'}",speed_graph(x),f"{size(int(x.speed))}/s" if x.speed else "—",x.eta)
     overall = overall_progress(tasks)
     overall_label = " · 已知大小任务整体进度 {:.1f}%".format(overall) if overall is not None else ""
     t.caption=f"任务 {len(tasks)} 项 · 并发 {jobs} · 总速度 {size(int(sum(x.speed for x in tasks)))}/s{overall_label}"
@@ -771,10 +771,78 @@ def validate_unique_outputs(tasks):
             )
         seen[normalized] = len(seen) + 1
 
-def run(tasks, jobs, retries, timeout, retry_forever=True):
+
+
+def assign_task_ids(tasks):
+    """Assign stable positive IDs while preserving existing unique IDs."""
+    used = set()
+    next_id = max((task.task_id for task in tasks if task.task_id > 0), default=0) + 1
+    for task in tasks:
+        if task.task_id < 1 or task.task_id in used:
+            while next_id in used:
+                next_id += 1
+            task.task_id = next_id
+            next_id += 1
+        used.add(task.task_id)
+    return tasks
+
+
+def get_task(tasks, task_id):
+    for task in tasks:
+        if task.task_id == task_id:
+            return task
+    raise ValueError("找不到任务 ID：{}".format(task_id))
+
+
+def remove_task(tasks, task_id):
+    task = get_task(tasks, task_id)
+    tasks.remove(task)
+    return task
+
+
+def set_task_priority(tasks, assignment):
+    try:
+        raw_id, raw_priority = assignment.split("=", 1)
+        task_id, priority = int(raw_id), int(raw_priority)
+    except (AttributeError, TypeError, ValueError) as exc:
+        raise ValueError("优先级格式应为 ID=优先级，例如 --priority 3=10") from exc
+    if not -1000 <= priority <= 1000:
+        raise ValueError("优先级范围为 -1000 至 1000")
+    task = get_task(tasks, task_id)
+    task.priority = priority
+    return task
+
+
+def ordered_tasks(tasks):
+    """Higher priority runs first; task ID keeps ordering deterministic."""
+    return sorted(tasks, key=lambda task: (-task.priority, task.task_id))
+
+
+def task_exit_code(tasks):
+    if any(task.status in ("下载失败", "校验失败", "预检失败") or task.preflight_status == "预检失败" for task in tasks):
+        return 1
+    if any(task.status in ("已中断", "已取消") for task in tasks):
+        return 130
+    return 0
+
+
+def task_list_table(tasks):
+    view = Table(title="FetchFlow · 任务清单", box=box.ROUNDED)
+    view.add_column("ID", justify="right")
+    view.add_column("优先级", justify="right")
+    view.add_column("文件")
+    view.add_column("状态")
+    view.add_column("已下载")
+    view.add_column("错误")
+    for task in tasks:
+        view.add_row(str(task.task_id), str(task.priority), Path(task.output).name,
+                     task.status, size(task.downloaded), task.error or "—")
+    return view
+
+\ndef run(tasks, jobs, retries, timeout, retry_forever=True):
     stop_event = Event()
     pool = ThreadPoolExecutor(max_workers=jobs)
-    eligible = [task for task in tasks if task.preflight_status != "预检失败"]
+    eligible = ordered_tasks([task for task in tasks if task.preflight_status != "预检失败"])
     futures = [pool.submit(download, task, retries, timeout, stop_event, retry_forever) for task in eligible]
     try:
         with Live(table(tasks, jobs), console=console, refresh_per_second=4) as live:
