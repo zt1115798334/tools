@@ -898,11 +898,56 @@ def main():
 
     manifest = Path(a.manifest).expanduser().resolve()
 
+    management_mode = a.list_tasks or a.remove_task is not None or a.retry_task is not None or bool(a.priority)
+    if management_mode:
+        if a.resume or a.sha256 or a.md5 or a.checksum_file:
+            ap.error("任务管理参数不能与 --resume 或摘要校验参数组合使用")
+        if not manifest.exists():
+            console.print("[red]任务清单不存在：{}[/red]".format(manifest))
+            return 2
+        try:
+            managed_tasks = assign_task_ids(restore(manifest))
+            if a.remove_task is not None and a.retry_task is not None:
+                raise ValueError("--remove-task 与 --retry-task 不能同时使用")
+            for assignment in a.priority:
+                set_task_priority(managed_tasks, assignment)
+            if a.remove_task is not None:
+                removed = remove_task(managed_tasks, a.remove_task)
+                save_manifest(manifest, managed_tasks)
+                console.print("[green]已移除任务 #{}：{}[/green]".format(removed.task_id, Path(removed.output).name))
+                return 0
+            if a.list_tasks:
+                console.print(task_list_table(managed_tasks))
+                return 0
+            if a.retry_task is not None:
+                selected = get_task(managed_tasks, a.retry_task)
+                selected.status = "等待中"
+                selected.error = ""
+                selected.speed = 0
+                selected.speed_history.clear()
+                part = Path(selected.output + ".part")
+                selected.downloaded = part.stat().st_size if part.exists() else 0
+                if not a.no_preflight and not preflight(selected, a.timeout):
+                    console.print("[red]任务预检失败：{}[/red]".format(selected.preflight_error))
+                    save_manifest(manifest, managed_tasks)
+                    return 1
+                run([selected], 1, a.retries, a.timeout, a.retry_forever)
+                save_manifest(manifest, managed_tasks)
+                return task_exit_code([selected])
+            if a.priority:
+                save_manifest(manifest, managed_tasks)
+                console.print("[green]已更新任务优先级。[/green]")
+                console.print(task_list_table(managed_tasks))
+                return 0
+        except ValueError as exc:
+            console.print("[red]任务管理失败：{}[/red]".format(exc))
+            return 2
+
     if a.resume:
         if not manifest.exists():
             ap.error(f"任务清单不存在：{manifest}")
         try:
-            tasks = restore(manifest)
+            tasks = assign_task_ids(restore(manifest))
         except ValueError as exc:
             ap.error(str(exc))
         console.print(f"[cyan]恢复 {len(tasks)} 个任务[/cyan]")
@@ -949,13 +994,13 @@ def main():
                 line = input()
             except (EOFError, KeyboardInterrupt):
                 console.print("\n[yellow]已取消输入，未启动下载。[/yellow]")
-                return
+                return 130
             command = line.strip()
             if command.upper() == "END":
                 break
             if command.upper() == "EXIT":
                 console.print("[yellow]已取消任务。[/yellow]")
-                return
+                return 130
             lines.append(line)
 
         try:
@@ -963,11 +1008,12 @@ def main():
         except ValueError as exc:
             console.print(f"[bold red]输入解析失败：{exc}[/bold red]")
             console.print("[dim]请检查 URL 或 curl 命令格式，然后重新启动程序。[/dim]")
-            return
+            return 2
 
     if not tasks:
         console.print("[yellow]没有识别到下载任务。[/yellow]")
-        return
+        return 2
+    assign_task_ids(tasks)
 
     try:
         if a.sha256:
@@ -983,7 +1029,7 @@ def main():
         validate_unique_outputs(tasks)
     except ValueError as exc:
         console.print(f"[bold red]任务检查失败：{exc}[/bold red]")
-        return
+        return 2
 
     console.print(f"[bold green]已识别 {len(tasks)} 个下载任务[/bold green]")
     if not a.no_preflight:
