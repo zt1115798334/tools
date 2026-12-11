@@ -2,6 +2,7 @@ from __future__ import annotations
 import argparse, hashlib, hmac, json, os, random, re, shlex, time
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
+from email.message import Message
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -23,6 +24,12 @@ class Task:
     headers: dict[str, str] = field(default_factory=dict)
     checksum_algorithm: str = ""
     checksum_expected: str = ""
+    preflight_status: str = ""
+    preflight_error: str = ""
+    remote_filename: str = ""
+    remote_size: int = 0
+    content_type: str = ""
+    supports_range: bool | None = None
     status: str = "等待中"
     downloaded: int = 0
     total: int = 0
@@ -396,6 +403,100 @@ def apply_checksums(tasks, checksum_file=None, algorithm=None, expected=None):
         tasks[0].checksum_algorithm = algorithm
         tasks[0].checksum_expected = expected.lower()
 
+
+
+def _content_disposition_filename(value):
+    if not value:
+        return ""
+    message = Message()
+    message["content-disposition"] = value
+    filename = message.get_filename() or ""
+    return Path(unquote(filename)).name
+
+
+def _record_preflight_response(task, response):
+    headers = response.headers
+    content_range = headers.get("Content-Range", "")
+    match = re.fullmatch(r"bytes \d+-\d+/(\d+)", content_range.strip())
+    content_length = headers.get("Content-Length", "")
+    if match:
+        task.remote_size = int(match.group(1))
+    elif content_length.isdigit():
+        task.remote_size = int(content_length)
+    task.remote_filename = _content_disposition_filename(
+        headers.get("Content-Disposition", "")
+    ) or task.remote_filename
+    task.content_type = headers.get("Content-Type", "").split(";", 1)[0].strip()
+    accept_ranges = headers.get("Accept-Ranges", "").lower()
+    if accept_ranges == "bytes":
+        task.supports_range = True
+    elif accept_ranges == "none":
+        task.supports_range = False
+
+
+def preflight(task, timeout=30):
+    """Inspect a URL without downloading its body; transient failures remain eligible."""
+    task.preflight_status = "预检中"
+    headers = dict(task.headers)
+    headers["Accept-Encoding"] = "identity"
+    response = None
+    try:
+        try:
+            response = requests.head(
+                task.url, headers=headers, timeout=timeout, allow_redirects=True
+            )
+            if response.status_code not in (405, 501, 403, 404):
+                response.raise_for_status()
+                _record_preflight_response(task, response)
+                task.preflight_status = "预检通过"
+                return True
+        except requests.exceptions.RequestException:
+            pass
+        finally:
+            if response is not None:
+                response.close()
+                response = None
+
+        probe_headers = dict(headers)
+        probe_headers["Range"] = "bytes=0-0"
+        response = requests.get(
+            task.url, headers=probe_headers, stream=True, timeout=timeout,
+            allow_redirects=True,
+        )
+        if response.status_code >= 400:
+            response.raise_for_status()
+        if response.status_code == 206:
+            task.supports_range = True
+        elif response.status_code == 200:
+            task.supports_range = False
+        _record_preflight_response(task, response)
+        task.preflight_status = "预检通过"
+        return True
+    except requests.exceptions.HTTPError as exc:
+        status = getattr(getattr(exc, "response", None), "status_code", None)
+        if status in (403, 404):
+            task.preflight_status = "预检失败"
+            task.preflight_error = "HTTP {}：服务器拒绝访问或资源不存在；链接可能过期或需要授权".format(status)
+            task.error = task.preflight_error
+            return False
+        task.preflight_status = "预检未知（继续下载）"
+        task.preflight_error = _safe_error(exc)
+        return True
+    except requests.exceptions.RequestException as exc:
+        task.preflight_status = "预检未知（继续下载）"
+        task.preflight_error = _safe_error(exc)
+        return True
+    finally:
+        if response is not None:
+            response.close()
+
+
+def preflight_tasks(tasks, jobs=5, timeout=30):
+    """Run bounded parallel preflight checks."""
+    with ThreadPoolExecutor(max_workers=min(max(1, jobs), 8)) as pool:
+        allowed = list(pool.map(lambda task: preflight(task, timeout), tasks))
+    return [task for task, ok in zip(tasks, allowed) if ok]
+
 def download(task, retries, timeout, stop_event=None, retry_forever=True):
     target = Path(task.output)
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -659,7 +760,8 @@ def validate_unique_outputs(tasks):
 def run(tasks, jobs, retries, timeout, retry_forever=True):
     stop_event = Event()
     pool = ThreadPoolExecutor(max_workers=jobs)
-    futures = [pool.submit(download, task, retries, timeout, stop_event, retry_forever) for task in tasks]
+    eligible = [task for task in tasks if task.preflight_status != "预检失败"]
+    futures = [pool.submit(download, task, retries, timeout, stop_event, retry_forever) for task in eligible]
     try:
         with Live(table(tasks, jobs), console=console, refresh_per_second=4) as live:
             while any(not future.done() for future in futures):
@@ -672,21 +774,21 @@ def run(tasks, jobs, retries, timeout, retry_forever=True):
         raise
     finally:
         pool.shutdown(wait=True, cancel_futures=True)
-        for task, future in zip(tasks, futures):
+        for task, future in zip(eligible, futures):
             if future.cancelled() and task.status == "等待中":
                 task.status = "已取消"
     console.print(
         "\n完成 {} · 跳过 {} · 失败 {} · 中断/取消 {}".format(
             sum(task.status == "已完成" for task in tasks),
             sum(task.status == "已跳过" for task in tasks),
-            sum(task.status == "下载失败" for task in tasks),
+            sum(task.status == "下载失败" or task.preflight_status == "预检失败" for task in tasks),
             sum(task.status in ("已中断", "已取消") for task in tasks),
         )
     )
 
 def main():
     ap = argparse.ArgumentParser(
-        description="FetchFlow CLI 2.2.0 - 网络恢复增强的批量命令行下载器"
+        description="FetchFlow CLI 2.2.1 - 下载链接预检与网络恢复增强的批量命令行下载器"
     )
     ap.add_argument("-o", "--output-dir", default=None, help="下载目录；不指定时启动后手动输入")
     ap.add_argument("-j", "--jobs", type=int, default=5)
@@ -701,7 +803,8 @@ def main():
     checksum_group.add_argument("--checksum-file", help="标准 md5sum/sha256sum 格式校验文件，支持批量任务")
     ap.add_argument("--manifest", default=".fetchflow-tasks.json")
     ap.add_argument("--resume", action="store_true")
-    ap.add_argument("--version", action="version", version="FetchFlow CLI 2.2.0")
+    ap.add_argument("--no-preflight", action="store_true", help="跳过下载前链接预检，直接进入下载")
+    ap.add_argument("--version", action="version", version="FetchFlow CLI 2.2.1")
     a = ap.parse_args()
 
     if not 1 <= a.jobs <= 64 or a.retries < 0 or a.timeout <= 0:
@@ -718,7 +821,7 @@ def main():
             ap.error(str(exc))
         console.print(f"[cyan]恢复 {len(tasks)} 个任务[/cyan]")
     else:
-        console.print("[bold cyan]FetchFlow CLI 2.2.0[/bold cyan]")
+        console.print("[bold cyan]FetchFlow CLI 2.2.1[/bold cyan]")
         if a.output_dir is None:
             while True:
                 try:
@@ -797,6 +900,28 @@ def main():
         return
 
     console.print(f"[bold green]已识别 {len(tasks)} 个下载任务[/bold green]")
+    if not a.no_preflight:
+        console.print("[cyan]正在进行下载链接预检（HEAD / 单字节 Range 探测）...[/cyan]")
+        preflight_tasks(tasks, a.jobs, a.timeout)
+        for task in tasks:
+            if task.preflight_status == "预检失败":
+                console.print("[red]预检失败：{} · {}[/red]".format(Path(task.output).name, task.preflight_error))
+            elif task.preflight_status == "预检未知（继续下载）":
+                console.print("[yellow]预检信息暂不可用，仍尝试下载：{}[/yellow]".format(Path(task.output).name))
+            else:
+                details = []
+                if task.remote_size:
+                    details.append(size(task.remote_size))
+                if task.remote_filename:
+                    details.append("远端文件名：" + task.remote_filename)
+                if task.supports_range is not None:
+                    details.append("支持 Range" if task.supports_range else "不支持 Range")
+                if task.content_type:
+                    details.append(task.content_type)
+                console.print("[green]预检通过：{}{}[/green]".format(Path(task.output).name, " · " + " · ".join(details) if details else ""))
+    else:
+        for task in tasks:
+            task.preflight_status = "预检跳过"
     retry_label = "开启" if a.retry_forever else "关闭"
     console.print(f"并发数：{a.jobs} · 连续重试上限：{a.retries}（持续恢复：{retry_label}）\n")
     try:
