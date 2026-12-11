@@ -840,7 +840,8 @@ def task_list_table(tasks):
                      task.status, size(task.downloaded), task.error or "—")
     return view
 
-\ndef run(tasks, jobs, retries, timeout, retry_forever=True):
+
+def run(tasks, jobs, retries, timeout, retry_forever=True):
     stop_event = Event()
     pool = ThreadPoolExecutor(max_workers=jobs)
     eligible = ordered_tasks([task for task in tasks if task.preflight_status != "预检失败"])
