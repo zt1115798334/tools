@@ -5,7 +5,7 @@ from pathlib import Path
 from fetchflow_cli.main import parse_commands
 
 
-class CurlParserTests(unittest.TestCase):
+class InputAutoDetectionTests(unittest.TestCase):
     def test_multiple_commands_and_headers(self):
         with tempfile.TemporaryDirectory() as tmp:
             tasks = parse_commands(
@@ -46,6 +46,52 @@ class CurlParserTests(unittest.TestCase):
             )
             self.assertEqual(tasks[0].url, "https://example.com/a.zip")
             self.assertTrue(tasks[0].headers["Authorization"].startswith("Basic "))
+
+    def test_aria2_basic_command_and_headers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tasks = parse_commands(
+                'aria2c -c -x 8 -s 8 -d "D:/ignored" -o "video.mp4" '
+                '-H "Cookie: sid=abc" --user-agent="FetchFlow Test" '
+                '"https://example.com/video?id=1"',
+                Path(tmp),
+            )
+            self.assertEqual(len(tasks), 1)
+            self.assertEqual(Path(tasks[0].output).name, "video.mp4")
+            self.assertEqual(tasks[0].headers["Cookie"], "sid=abc")
+            self.assertEqual(tasks[0].headers["User-Agent"], "FetchFlow Test")
+
+    def test_aria2_multiple_urls(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tasks = parse_commands(
+                'aria2c -c https://example.com/a.zip https://example.com/b.zip',
+                Path(tmp),
+            )
+            self.assertEqual(len(tasks), 2)
+            self.assertEqual(Path(tasks[0].output).name, "a.zip")
+            self.assertEqual(Path(tasks[1].output).name, "b.zip")
+
+    def test_aria2_http_basic_auth(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tasks = parse_commands(
+                'aria2c --http-user=user --http-passwd=pass https://example.com/a.zip',
+                Path(tmp),
+            )
+            self.assertTrue(tasks[0].headers["Authorization"].startswith("Basic "))
+
+    def test_aria2_output_with_multiple_urls_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(ValueError):
+                parse_commands('aria2c -o same.zip https://example.com/a https://example.com/b', Path(tmp))
+
+    def test_mixed_aria2_curl_and_http(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tasks = parse_commands(
+                'https://example.com/a.zip\\n'
+                'curl.exe -L https://example.com/b.zip -o b.zip\\n'
+                'aria2c -c https://example.com/c.zip',
+                Path(tmp),
+            )
+            self.assertEqual(len(tasks), 3)
 
     def test_missing_url_rejected(self):
         with tempfile.TemporaryDirectory() as tmp:
