@@ -344,7 +344,9 @@ def download(task, retries, timeout, stop_event=None, retry_forever=True):
                         task.speed = 0
                         return
                     part.unlink(missing_ok=True)
-                    raise IOError("服务器拒绝当前续传位置，已清理无效分片；将重新请求完整文件")
+                    task.downloaded = 0
+                    task.total = 0
+                    continue
 
                 if resp.status_code in (408, 425, 429) or 500 <= resp.status_code <= 599:
                     resp.raise_for_status()
