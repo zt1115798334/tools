@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from fetchflow_cli.main import (
-    Task, _safe_error, download, parse_commands, overall_progress, progress_bar, speed_graph, restore, save_manifest,
+    Task, _safe_error, apply_checksums, download, load_checksum_file, parse_commands, overall_progress, progress_bar, speed_graph, restore, save_manifest,
     validate_unique_outputs,
 )
 
@@ -217,6 +217,64 @@ class StabilityTests(unittest.TestCase):
         def iter_content(self, chunk_size):
             yield from self.chunks
 
+    def test_sha256_download_passes_and_promotes_part_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "verified.bin"
+            task = Task("https://example.com/verified.bin", str(target), checksum_algorithm="sha256", checksum_expected="2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824")
+            response = self.FakeResponse(headers={"Content-Length": "5"}, chunks=[b"hello"])
+            with patch("fetchflow_cli.main.requests.get", return_value=response):
+                download(task, retries=0, timeout=5)
+            self.assertEqual(task.status, "已完成")
+            self.assertEqual(target.read_bytes(), b"hello")
+            self.assertFalse(Path(str(target) + ".part").exists())
+
+    def test_checksum_mismatch_keeps_part_and_does_not_publish_target(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "bad.bin"
+            task = Task("https://example.com/bad.bin", str(target), checksum_algorithm="sha256", checksum_expected="0" * 64)
+            response = self.FakeResponse(headers={"Content-Length": "5"}, chunks=[b"hello"])
+            with patch("fetchflow_cli.main.requests.get", return_value=response):
+                download(task, retries=0, timeout=5)
+            self.assertEqual(task.status, "校验失败")
+            self.assertFalse(target.exists())
+            self.assertEqual(Path(str(target) + ".part").read_bytes(), b"hello")
+            self.assertIn("SHA256 校验失败", task.error)
+
+    def test_existing_target_is_verified_before_skip(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "existing.bin"
+            target.write_bytes(b"hello")
+            task = Task("https://example.com/existing.bin", str(target), checksum_algorithm="md5", checksum_expected="5d41402abc4b2a76b9719d911017c592")
+            download(task, retries=0, timeout=5)
+            self.assertEqual(task.status, "已跳过（校验通过）")
+
+    def test_checksum_file_maps_multiple_tasks_by_filename(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            checksum_file = Path(tmp) / "checksums.txt"
+            checksum_file.write_text("5d41402abc4b2a76b9719d911017c592  a.bin\n2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824 *folder/b.bin\n", encoding="utf-8")
+            tasks = [Task("https://example.com/a", str(Path(tmp) / "a.bin")), Task("https://example.com/b", str(Path(tmp) / "b.bin"))]
+            apply_checksums(tasks, checksum_file=checksum_file)
+            self.assertEqual([x.checksum_algorithm for x in tasks], ["md5", "sha256"])
+
+    def test_checksum_file_rejects_invalid_lines_and_missing_task(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            checksum_file = Path(tmp) / "checksums.txt"
+            checksum_file.write_text("not a checksum\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "格式无效"):
+                load_checksum_file(checksum_file)
+            checksum_file.write_text("5d41402abc4b2a76b9719d911017c592  a.bin\n", encoding="utf-8")
+            task = Task("https://example.com/b", str(Path(tmp) / "b.bin"))
+            with self.assertRaisesRegex(ValueError, "找不到任务文件"):
+                apply_checksums([task], checksum_file=checksum_file)
+
+    def test_manifest_persists_checksum_configuration(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            manifest = Path(tmp) / "tasks.json"
+            task = Task("https://example.com/a.bin", str(Path(tmp) / "a.bin"), checksum_algorithm="sha256", checksum_expected="a" * 64)
+            save_manifest(manifest, [task])
+            restored = restore(manifest)
+            self.assertEqual(restored[0].checksum_algorithm, "sha256")
+            self.assertEqual(restored[0].checksum_expected, "a" * 64)
     def test_error_redacts_signed_url_parameters(self):
         message = _safe_error("failed https://example.com/a?access_token=secret&sign=signature")
         self.assertNotIn("secret", message)
