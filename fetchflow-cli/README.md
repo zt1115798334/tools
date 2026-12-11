@@ -40,11 +40,11 @@ python -m fetchflow_cli.main --resume
 单个任务可提供预期摘要，下载完成后 FetchFlow 会先校验临时文件，再将其移动为最终文件：
 
 ```powershell
-fetchflow --sha256 <64位SHA256摘要>
-fetchflow --md5 <32位MD5摘要>
+fetchflow --sha256 2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824
+fetchflow --md5 5d41402abc4b2a76b9719d911017c592
 ```
 
-直接摘要参数仅适用于单个任务。批量下载请准备标准 md5sum/sha256sum 格式的校验文件，每行包含摘要和文件名，可混用 MD5 与 SHA256：
+以上摘要是字符串 `hello` 的示例值，实际使用时请替换成下载文件可信来源提供的摘要。Windows 可用 `Get-FileHash .\\文件名 -Algorithm SHA256` 或 `Get-FileHash .\\文件名 -Algorithm MD5` 计算本地文件摘要。直接摘要参数仅适用于单个任务。批量下载请准备标准 md5sum/sha256sum 格式的校验文件，每行包含摘要和文件名，可混用 MD5 与 SHA256：
 
 ```text
 5d41402abc4b2a76b9719d911017c592  a.bin
