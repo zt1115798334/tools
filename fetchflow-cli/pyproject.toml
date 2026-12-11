@@ -7,8 +7,8 @@ where = ["src"]
 
 [project]
 name = "fetchflow-cli"
-version = "2.2.1"
-description = "Concurrent command-line downloader with preflight checks and integrity verification"
+version = "2.2.2"
+description = "Concurrent command-line downloader with task management, preflight checks and integrity verification"
 requires-python = ">=3.10"
 dependencies = ["requests>=2.32.0", "rich>=13.9.0"]
 
