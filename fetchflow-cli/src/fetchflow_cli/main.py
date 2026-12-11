@@ -307,7 +307,7 @@ def _is_retryable_error(exc):
         requests.exceptions.ConnectionError,
         requests.exceptions.ChunkedEncodingError,
         requests.exceptions.ContentDecodingError,
-    )) or isinstance(exc, OSError)
+    ))
 
 
 def download(task, retries, timeout, stop_event=None, retry_forever=True):
