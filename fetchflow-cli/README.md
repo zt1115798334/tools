@@ -7,13 +7,13 @@ Python 多线程命令行下载器：启动时手动指定保存目录，自动�
 cd fetchflow-cli
 py -3.14 -m venv .venv
 .\.venv\Scripts\Activate.ps1
-python -m pip install -r requirements.txt
-$env:PYTHONPATH = "src"
+python -m pip install -e .
 ```
 
 ## 启动
 ```powershell
-python -m fetchflow_cli.main
+fetchflow
+# 或者：python -m fetchflow_cli.main
 ```
 默认先提示输入下载目录，例如 `D:\Downloads\BaiduFiles`。目录不存在时自动创建。输入目录后，再进入 URL / curl / aria2c 粘贴界面。
 
