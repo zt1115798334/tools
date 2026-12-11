@@ -172,7 +172,7 @@ class StabilityTests(unittest.TestCase):
 
         def raise_for_status(self):
             if self.status_code >= 400:
-                raise RuntimeError("HTTP {}".format(self.status_code))
+                raise requests.exceptions.HTTPError("HTTP {}".format(self.status_code), response=self)
 
         def iter_content(self, chunk_size):
             yield from self.chunks
@@ -264,6 +264,28 @@ class StabilityTests(unittest.TestCase):
             ) as get, patch("fetchflow_cli.main.time.sleep"):
                 download(task, retries=0, timeout=5, retry_forever=True)
             self.assertEqual(get.call_count, 2)
+            self.assertEqual(task.status, "已完成")
+            self.assertEqual(target.read_bytes(), b"hello")
+
+    def test_retry_after_header_controls_retry_wait(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "file.bin"
+            task = Task("https://example.com/file.bin", str(target))
+            throttled = self.FakeResponse(
+                status_code=429,
+                headers={"Retry-After": "7"},
+            )
+            success = self.FakeResponse(
+                headers={"Content-Length": "5"},
+                chunks=[b"hello"],
+            )
+            with patch(
+                "fetchflow_cli.main.requests.get",
+                side_effect=[throttled, success],
+            ) as get, patch("fetchflow_cli.main.time.sleep") as sleep:
+                download(task, retries=0, timeout=5, retry_forever=True)
+            self.assertEqual(get.call_count, 2)
+            sleep.assert_called_once_with(7.0)
             self.assertEqual(task.status, "已完成")
             self.assertEqual(target.read_bytes(), b"hello")
 
