@@ -315,7 +315,7 @@ def run(tasks,jobs,retries,timeout):
 
 def main():
     ap = argparse.ArgumentParser(
-        description="FetchFlow CLI 2.1.3 - 手动指定下载目录，直接输入 URL 或粘贴 curl 命令"
+        description="FetchFlow CLI 2.1.4 - 手动指定下载目录，直接输入 URL 或粘贴 curl 命令"
     )
     ap.add_argument("-o", "--output-dir", default=None, help="下载目录；不指定时启动后手动输入")
     ap.add_argument("-j", "--jobs", type=int, default=5)
@@ -323,7 +323,7 @@ def main():
     ap.add_argument("--timeout", type=int, default=30)
     ap.add_argument("--manifest", default=".fetchflow-tasks.json")
     ap.add_argument("--resume", action="store_true")
-    ap.add_argument("--version", action="version", version="FetchFlow CLI 2.1.3")
+    ap.add_argument("--version", action="version", version="FetchFlow CLI 2.1.4")
     a = ap.parse_args()
 
     if not 1 <= a.jobs <= 64 or a.retries < 0 or a.timeout <= 0:
@@ -337,7 +337,7 @@ def main():
         tasks = restore(manifest)
         console.print(f"[cyan]恢复 {len(tasks)} 个任务[/cyan]")
     else:
-        console.print("[bold cyan]FetchFlow CLI 2.1.3[/bold cyan]")
+        console.print("[bold cyan]FetchFlow CLI 2.1.4[/bold cyan]")
         if a.output_dir is None:
             while True:
                 try:
@@ -368,10 +368,15 @@ def main():
         console.print("输入 [bold green]END[/bold green] 开始下载，输入 [bold red]EXIT[/bold red] 取消。")
         console.print(f"下载目录：[dim]{out}[/dim]\n")
 
+        # Print the input instruction only once. Repainting a Rich prompt for
+        # every line makes Windows Terminal multi-line paste look like a wall
+        # of duplicated prompts, even though stdin is still receiving lines.
+        console.print("[bold green]请在下一行开始粘贴任务；支持一次粘贴多行。[/bold green]")
+        console.print("粘贴完成后，另起一行输入 END 并回车开始下载；输入 EXIT 取消。")
         lines = []
         while True:
             try:
-                line = console.input("[green]FetchFlow > [/green]")
+                line = input()
             except (EOFError, KeyboardInterrupt):
                 console.print("\n[yellow]已取消输入，未启动下载。[/yellow]")
                 return
