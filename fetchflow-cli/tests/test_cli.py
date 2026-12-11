@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from fetchflow_cli.main import (
-    Task, _safe_error, apply_checksums, download, load_checksum_file, parse_commands, overall_progress, progress_bar, speed_graph, restore, save_manifest, preflight, preflight_tasks, _content_disposition_filename,
+    Task, _safe_error, apply_checksums, download, load_checksum_file, parse_commands, overall_progress, progress_bar, speed_graph, restore, save_manifest, preflight, preflight_tasks, _content_disposition_filename, assign_task_ids, get_task, remove_task, set_task_priority, ordered_tasks, task_exit_code,
     validate_unique_outputs,
 )
 
@@ -268,6 +268,71 @@ class PreflightTests(unittest.TestCase):
             eligible = preflight_tasks(tasks, jobs=2, timeout=5)
         self.assertEqual(eligible, [tasks[1]])
 
+
+
+
+class TaskManagementTests(unittest.TestCase):
+    def test_task_ids_are_assigned_and_preserved(self):
+        tasks = [Task("https://example.com/a", "a"), Task("https://example.com/b", "b", task_id=7)]
+        assign_task_ids(tasks)
+        self.assertEqual([task.task_id for task in tasks], [8, 7])
+        assign_task_ids(tasks)
+        self.assertEqual([task.task_id for task in tasks], [8, 7])
+
+    def test_priority_updates_and_queue_order(self):
+        tasks = [
+            Task("https://example.com/a", "a", task_id=1),
+            Task("https://example.com/b", "b", task_id=2),
+            Task("https://example.com/c", "c", task_id=3),
+        ]
+        set_task_priority(tasks, "1=5")
+        set_task_priority(tasks, "3=20")
+        self.assertEqual([task.task_id for task in ordered_tasks(tasks)], [3, 1, 2])
+        with self.assertRaisesRegex(ValueError, "范围"):
+            set_task_priority(tasks, "2=1001")
+
+    def test_priority_rejects_unknown_task_and_bad_format(self):
+        tasks = [Task("https://example.com/a", "a", task_id=1)]
+        with self.assertRaisesRegex(ValueError, "找不到任务"):
+            set_task_priority(tasks, "9=10")
+        with self.assertRaisesRegex(ValueError, "格式"):
+            set_task_priority(tasks, "not-an-assignment")
+
+    def test_remove_task_removes_only_selected_id(self):
+        tasks = [
+            Task("https://example.com/a", "a", task_id=1),
+            Task("https://example.com/b", "b", task_id=2),
+        ]
+        removed = remove_task(tasks, 1)
+        self.assertEqual(removed.output, "a")
+        self.assertEqual([task.task_id for task in tasks], [2])
+        with self.assertRaisesRegex(ValueError, "找不到任务"):
+            get_task(tasks, 1)
+
+    def test_exit_codes_distinguish_success_failure_and_interrupt(self):
+        self.assertEqual(task_exit_code([Task("https://example.com/a", "a", status="已完成")]), 0)
+        self.assertEqual(task_exit_code([Task("https://example.com/a", "a", status="下载失败")]), 1)
+        self.assertEqual(task_exit_code([Task("https://example.com/a", "a", status="校验失败")]), 1)
+        self.assertEqual(task_exit_code([Task("https://example.com/a", "a", status="已取消")]), 130)
+
+    def test_manifest_persists_task_id_and_priority(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            manifest = Path(tmp) / "tasks.json"
+            tasks = [Task("https://example.com/a", str(Path(tmp) / "a"), priority=12)]
+            save_manifest(manifest, tasks)
+            restored = restore(manifest)
+            self.assertEqual(restored[0].task_id, 1)
+            self.assertEqual(restored[0].priority, 12)
+
+    def test_manifest_rejects_invalid_priority(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            manifest = Path(tmp) / "tasks.json"
+            manifest.write_text(json.dumps([{
+                "id": 1, "priority": 1001, "url": "https://example.com/a",
+                "output": "a", "headers": {},
+            }]), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "优先级无效"):
+                restore(manifest)
 
 class StabilityTests(unittest.TestCase):
     class FakeResponse:
