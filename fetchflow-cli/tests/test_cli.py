@@ -93,6 +93,18 @@ class InputAutoDetectionTests(unittest.TestCase):
             )
             self.assertEqual(len(tasks), 3)
 
+    def test_curl_resume_option_and_baidu_style_url(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tasks = parse_commands(
+                'curl.exe -L -C - "https://d.pcs.baidu.com/file/example?fid=1&sign=abc&access_token=redacted" '
+                '-o "LLP_1634.jpg" -A "pan.baidu.com"',
+                Path(tmp),
+            )
+            self.assertEqual(len(tasks), 1)
+            self.assertEqual(Path(tasks[0].output).name, "LLP_1634.jpg")
+            self.assertEqual(tasks[0].headers["User-Agent"], "pan.baidu.com")
+            self.assertIn("access_token=redacted", tasks[0].url)
+
     def test_missing_url_rejected(self):
         with tempfile.TemporaryDirectory() as tmp:
             with self.assertRaises(ValueError):
