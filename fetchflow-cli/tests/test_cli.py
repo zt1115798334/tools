@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from fetchflow_cli.main import (
-    Task, _safe_error, apply_checksums, download, load_checksum_file, parse_commands, overall_progress, progress_bar, speed_graph, restore, save_manifest,
+    Task, _safe_error, apply_checksums, download, load_checksum_file, parse_commands, overall_progress, progress_bar, speed_graph, restore, save_manifest, preflight, preflight_tasks, _content_disposition_filename,
     validate_unique_outputs,
 )
 
@@ -195,6 +195,76 @@ class InputAutoDetectionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             with self.assertRaises(ValueError):
                 parse_commands("curl -o file.zip", Path(tmp))
+
+
+
+class PreflightTests(unittest.TestCase):
+    class FakeResponse:
+        def __init__(self, status_code=200, headers=None):
+            self.status_code = status_code
+            self.headers = headers or {}
+            self.closed = False
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                raise requests.exceptions.HTTPError("HTTP {}".format(self.status_code), response=self)
+        def close(self):
+            self.closed = True
+
+    def test_head_success_extracts_metadata_and_range(self):
+        task = Task("https://example.com/file.bin", "local.bin")
+        response = self.FakeResponse(headers={
+            "Content-Length": "1234", "Accept-Ranges": "bytes",
+            "Content-Disposition": "attachment; filename*=UTF-8''remote%20name.bin",
+            "Content-Type": "application/octet-stream",
+        })
+        with patch("fetchflow_cli.main.requests.head", return_value=response):
+            self.assertTrue(preflight(task, timeout=5))
+        self.assertEqual(task.preflight_status, "预检通过")
+        self.assertEqual(task.remote_size, 1234)
+        self.assertEqual(task.remote_filename, "remote name.bin")
+        self.assertTrue(task.supports_range)
+        self.assertEqual(task.content_type, "application/octet-stream")
+        self.assertTrue(response.closed)
+
+    def test_head_405_falls_back_to_one_byte_range_probe(self):
+        task = Task("https://example.com/file.bin", "local.bin")
+        head = self.FakeResponse(status_code=405)
+        probe = self.FakeResponse(status_code=206, headers={
+            "Content-Range": "bytes 0-0/900", "Content-Length": "1",
+        })
+        with patch("fetchflow_cli.main.requests.head", return_value=head), patch(
+            "fetchflow_cli.main.requests.get", return_value=probe
+        ) as get:
+            self.assertTrue(preflight(task, timeout=5))
+        self.assertEqual(task.remote_size, 900)
+        self.assertTrue(task.supports_range)
+        self.assertEqual(get.call_args.kwargs["headers"]["Range"], "bytes=0-0")
+        self.assertTrue(probe.closed)
+
+    def test_404_is_definitive_preflight_failure(self):
+        task = Task("https://example.com/missing", "missing.bin")
+        missing = self.FakeResponse(status_code=404)
+        with patch("fetchflow_cli.main.requests.head", return_value=missing):
+            self.assertFalse(preflight(task, timeout=5))
+        self.assertEqual(task.preflight_status, "预检失败")
+        self.assertIn("HTTP 404", task.preflight_error)
+
+    def test_transient_preflight_error_does_not_block_download(self):
+        task = Task("https://example.com/file.bin", "file.bin")
+        with patch("fetchflow_cli.main.requests.head", side_effect=requests.exceptions.ConnectionError("offline")), patch(
+            "fetchflow_cli.main.requests.get", side_effect=requests.exceptions.Timeout("timeout")
+        ):
+            self.assertTrue(preflight(task, timeout=5))
+        self.assertEqual(task.preflight_status, "预检未知（继续下载）")
+
+    def test_content_disposition_filename_fallback(self):
+        self.assertEqual(_content_disposition_filename('attachment; filename="my file.zip"'), "my file.zip")
+
+    def test_preflight_tasks_excludes_only_definitive_failures(self):
+        tasks = [Task("https://example.com/a", "a"), Task("https://example.com/b", "b")]
+        with patch("fetchflow_cli.main.preflight", side_effect=[False, True]):
+            eligible = preflight_tasks(tasks, jobs=2, timeout=5)
+        self.assertEqual(eligible, [tasks[1]])
 
 
 class StabilityTests(unittest.TestCase):
