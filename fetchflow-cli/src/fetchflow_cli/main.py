@@ -632,7 +632,7 @@ def main():
 
     console.print(f"[bold green]已识别 {len(tasks)} 个下载任务[/bold green]")
     retry_label = "开启" if a.retry_forever else "关闭"
-    console.print(f"并发数：{a.jobs} · 连续重试上限：{a.retries}（持续恢复：{retry_label}）\\n")
+    console.print(f"并发数：{a.jobs} · 连续重试上限：{a.retries}（持续恢复：{retry_label}）\n")
     try:
         run(tasks, a.jobs, a.retries, a.timeout, a.retry_forever)
     except KeyboardInterrupt:
