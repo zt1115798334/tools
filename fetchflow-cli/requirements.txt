@@ -1,1 +1,2 @@
-requests>=2.32.0\nrich>=13.9.0\n
+requests>=2.32.0
+rich>=13.9.0
