@@ -25,6 +25,7 @@ class Task:
     downloaded: int = 0
     total: int = 0
     speed: float = 0.0
+    speed_history: list[float] = field(default_factory=list)
     error: str = ""
     _sample_bytes: int = 0
     _sample_time: float = field(default_factory=time.monotonic)
@@ -42,6 +43,9 @@ class Task:
         now=time.monotonic()
         if now-self._sample_time >= .5:
             self.speed=max(0,self.downloaded-self._sample_bytes)/(now-self._sample_time)
+            self.speed_history.append(self.speed)
+            if len(self.speed_history) > 12:
+                del self.speed_history[:-12]
             self._sample_bytes,self._sample_time=self.downloaded,now
 
 def _default_output_name(url):
@@ -471,6 +475,19 @@ def progress_bar(task, width=20):
     return "[{}]{}[/]{} [bold {}]{:5.1f}%[/]".format(color, "█" * filled, "░" * (width - filled), color, ratio * 100)
 
 
+def speed_graph(task, width=12):
+    """Render a compact sparkline from the latest speed samples."""
+    samples = task.speed_history[-width:]
+    if not samples:
+        return "[dim]—[/dim]"
+    glyphs = "▁▂▃▄▅▆▇█"
+    peak = max(samples)
+    if peak <= 0:
+        return "[dim]" + glyphs[0] * len(samples) + "[/dim]"
+    points = "".join(glyphs[min(7, int(value / peak * 7))] for value in samples)
+    return "[cyan]" + points + "[/cyan]"
+
+
 def overall_progress(tasks):
     known = [task for task in tasks if task.total > 0]
     if not known:
@@ -482,9 +499,9 @@ def overall_progress(tasks):
 
 def table(tasks, jobs):
     t=Table(title="FetchFlow CLI · 多线程下载",box=box.ROUNDED,expand=True)
-    for name,kw in [("文件",{"ratio":3}),("状态",{}),("下载进度",{"ratio":3,"min_width":28}),("已下载 / 总量",{"justify":"right"}),("速度",{"justify":"right"}),("ETA",{"justify":"right"})]: t.add_column(name,**kw)
+    for name,kw in [("文件",{"ratio":3}),("状态",{}),("下载进度",{"ratio":3,"min_width":28}),("已下载 / 总量",{"justify":"right"}),("速度趋势",{"justify":"center","min_width":8}),("速度",{"justify":"right"}),("ETA",{"justify":"right"})]: t.add_column(name,**kw)
     for x in tasks:
-        t.add_row(Path(x.output).name,x.status,progress_bar(x),f"{size(x.downloaded)} / {size(x.total) if x.total else '未知'}",f"{size(int(x.speed))}/s" if x.speed else "—",x.eta)
+        t.add_row(Path(x.output).name,x.status,progress_bar(x),f"{size(x.downloaded)} / {size(x.total) if x.total else '未知'}",speed_graph(x),f"{size(int(x.speed))}/s" if x.speed else "—",x.eta)
     overall = overall_progress(tasks)
     overall_label = " · 已知大小任务整体进度 {:.1f}%".format(overall) if overall is not None else ""
     t.caption=f"任务 {len(tasks)} 项 · 并发 {jobs} · 总速度 {size(int(sum(x.speed for x in tasks)))}/s{overall_label}"
@@ -578,7 +595,7 @@ def run(tasks, jobs, retries, timeout, retry_forever=True):
 
 def main():
     ap = argparse.ArgumentParser(
-        description="FetchFlow CLI 2.1.9 - 网络恢复增强的批量命令行下载器"
+        description="FetchFlow CLI 2.1.10 - 网络恢复增强的批量命令行下载器"
     )
     ap.add_argument("-o", "--output-dir", default=None, help="下载目录；不指定时启动后手动输入")
     ap.add_argument("-j", "--jobs", type=int, default=5)
@@ -589,7 +606,7 @@ def main():
     retry_group.add_argument("--no-retry-forever", dest="retry_forever", action="store_false", help="达到 -r 重试次数后停止")
     ap.add_argument("--manifest", default=".fetchflow-tasks.json")
     ap.add_argument("--resume", action="store_true")
-    ap.add_argument("--version", action="version", version="FetchFlow CLI 2.1.9")
+    ap.add_argument("--version", action="version", version="FetchFlow CLI 2.1.10")
     a = ap.parse_args()
 
     if not 1 <= a.jobs <= 64 or a.retries < 0 or a.timeout <= 0:
@@ -606,7 +623,7 @@ def main():
             ap.error(str(exc))
         console.print(f"[cyan]恢复 {len(tasks)} 个任务[/cyan]")
     else:
-        console.print("[bold cyan]FetchFlow CLI 2.1.9[/bold cyan]")
+        console.print("[bold cyan]FetchFlow CLI 2.1.10[/bold cyan]")
         if a.output_dir is None:
             while True:
                 try:
