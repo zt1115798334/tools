@@ -1,6 +1,13 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
 [project]
 name = "fetchflow-cli"
-version = "2.1.4"
+version = "2.1.5"
 description = "Concurrent command-line downloader"
 requires-python = ">=3.10"
 dependencies = ["requests>=2.32.0", "rich>=13.9.0"]
