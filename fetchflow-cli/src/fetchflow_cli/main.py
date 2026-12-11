@@ -3,7 +3,7 @@ import argparse, json, os, re, shlex, time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
-from threading import Lock
+from threading import Event, Lock
 from urllib.parse import unquote, urlparse
 import requests
 from rich import box
@@ -238,41 +238,109 @@ def parse_commands(text, outdir):
         filename = output or _default_output_name(url)
         result.append(Task(url, _target_path(outdir, filename), headers))
     return result
-def download(task, retries, timeout):
-    target=Path(task.output); target.parent.mkdir(parents=True,exist_ok=True)
-    part=Path(str(target)+".part")
+def _safe_error(message):
+    # Requests exceptions may include signed URLs; never persist their secrets.
+    return re.sub(
+        r"(?i)(access_token|refresh_token|token|sign|signature|password|passwd|secret|key)=([^&\s]+)",
+        r"\1=[REDACTED]",
+        str(message),
+    )
+
+
+def download(task, retries, timeout, stop_event=None):
+    target = Path(task.output)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    part = Path(str(target) + ".part")
     if target.exists():
-        task.status="已跳过"; task.downloaded=task.total=target.stat().st_size; return
-    for attempt in range(retries+1):
+        task.status = "已跳过"
+        task.downloaded = task.total = target.stat().st_size
+        return
+
+    for attempt in range(retries + 1):
         try:
-            task.status="下载中" if attempt==0 else f"重试中 {attempt}/{retries}"
-            offset=part.stat().st_size if part.exists() else 0
-            headers=dict(task.headers)
-            if offset: headers["Range"]=f"bytes={offset}-"
-            with requests.get(task.url,headers=headers,stream=True,timeout=timeout,allow_redirects=True) as resp:
-                if offset and resp.status_code==416:
-                    total=int(resp.headers.get("Content-Range","bytes */0").split("/")[-1])
-                    if total==offset: os.replace(part,target); task.status="已完成"; task.downloaded=task.total=offset; return
-                    part.unlink(missing_ok=True); continue
+            if stop_event and stop_event.is_set():
+                task.status = "已取消"
+                return
+            task.status = "下载中" if attempt == 0 else "重试中 {}/{}".format(attempt, retries)
+            offset = part.stat().st_size if part.exists() else 0
+            headers = dict(task.headers)
+            # Prevent transparent decompression from invalidating Content-Length checks.
+            headers["Accept-Encoding"] = "identity"
+            if offset:
+                headers["Range"] = "bytes={}-".format(offset)
+
+            with requests.get(task.url, headers=headers, stream=True, timeout=timeout, allow_redirects=True) as resp:
+                if offset and resp.status_code == 416:
+                    match = re.fullmatch(r"bytes \*/(\d+)", resp.headers.get("Content-Range", "").strip())
+                    if match and int(match.group(1)) == offset:
+                        os.replace(part, target)
+                        task.status = "已完成"
+                        task.downloaded = task.total = offset
+                        return
+                    part.unlink(missing_ok=True)
+                    continue
+
                 resp.raise_for_status()
-                append=offset>0 and resp.status_code==206
-                if offset and not append: offset=0
+                append = resp.status_code == 206
+                expected_end = None
+                expected_total = 0
+
                 if append:
-                    cr=resp.headers.get("Content-Range","")
-                    if cr and not cr.startswith(f"bytes {offset}-"): raise IOError("服务器 Content-Range 不匹配")
-                length=int(resp.headers.get("Content-Length","0") or 0)
-                task.downloaded=offset; task.total=offset+length if length else 0
-                with part.open("ab" if append else "wb") as f:
+                    match = re.fullmatch(r"bytes (\d+)-(\d+)/(\d+)", resp.headers.get("Content-Range", "").strip())
+                    if not match:
+                        raise IOError("服务器未提供有效的 Content-Range")
+                    range_start, range_end, expected_total = map(int, match.groups())
+                    if range_start != offset:
+                        raise IOError("服务器续传起始位置错误：期望 {}，实际 {}".format(offset, range_start))
+                    if range_end < range_start or range_end >= expected_total:
+                        raise IOError("服务器 Content-Range 范围无效")
+                    expected_end = range_end
+                    content_length = resp.headers.get("Content-Length")
+                    if content_length and int(content_length) != range_end - range_start + 1:
+                        raise IOError("Content-Length 与 Content-Range 不一致")
+                elif resp.status_code == 200:
+                    # Server ignored Range: restart safely instead of appending.
+                    offset = 0
+                    content_length = resp.headers.get("Content-Length")
+                    expected_total = int(content_length) if content_length else 0
+                else:
+                    raise IOError("不支持的 HTTP 响应状态：{}".format(resp.status_code))
+
+                task.downloaded = offset
+                task.total = expected_total
+                with part.open("ab" if append else "wb") as file:
                     for chunk in resp.iter_content(CHUNK):
+                        if stop_event and stop_event.is_set():
+                            task.status = "已中断"
+                            return
                         if chunk:
-                            f.write(chunk); task.downloaded+=len(chunk); task.sample()
-                actual=part.stat().st_size
-                if task.total and actual!=task.total: raise IOError(f"长度校验失败：{actual}/{task.total}")
-                os.replace(part,target); task.downloaded=task.total=actual; task.status="已完成"; task.speed=0; return
+                            file.write(chunk)
+                            task.downloaded += len(chunk)
+                            task.sample()
+
+                actual = part.stat().st_size
+                if expected_end is not None and actual != expected_end + 1:
+                    raise IOError("续传区间长度不完整：本地 {} 字节，区间结束位置 {}".format(actual, expected_end))
+                if expected_total and actual != expected_total:
+                    if append and expected_end is not None and actual == expected_end + 1:
+                        raise IOError("服务器仅返回部分内容：已接收 {}/{} 字节".format(actual, expected_total))
+                    raise IOError("长度校验失败：{}/{}".format(actual, expected_total))
+
+                os.replace(part, target)
+                task.downloaded = task.total = actual
+                task.status = "已完成"
+                task.speed = 0
+                return
         except Exception as exc:
-            task.error=str(exc); task.status="重试中" if attempt<retries else "下载失败"
-            if attempt<retries: time.sleep(min(2**attempt,8))
-    task.speed=0
+            task.error = _safe_error(exc)
+            task.status = "重试中" if attempt < retries else "下载失败"
+            if attempt < retries:
+                if stop_event and stop_event.wait(min(2 ** attempt, 8)):
+                    task.status = "已中断"
+                    return
+                if not stop_event:
+                    time.sleep(min(2 ** attempt, 8))
+    task.speed = 0
 
 def size(n):
     x=float(n)
@@ -290,32 +358,95 @@ def table(tasks, jobs):
     t.caption=f"任务 {len(tasks)} 项 · 并发 {jobs} · 总速度 {size(int(sum(x.speed for x in tasks)))}/s"
     return t
 
-def save_manifest(path,tasks):
-    data=[{"url":x.url,"output":x.output,"headers":x.headers,"error":x.error} for x in tasks]
-    path.write_text(json.dumps(data,ensure_ascii=False,indent=2),encoding="utf-8")
+def save_manifest(path, tasks):
+    data = [
+        {"url": task.url, "output": task.output, "headers": task.headers, "error": _safe_error(task.error)}
+        for task in tasks
+    ]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(path.name + ".tmp")
+    temporary.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(temporary, path)
+
 
 def restore(path):
-    data=json.loads(path.read_text(encoding="utf-8"))
-    tasks=[]
-    for x in data:
-        t=Task(x["url"],x["output"],x.get("headers",{}),error=x.get("error",""))
-        target=Path(t.output); part=Path(t.output+".part")
-        if target.exists(): t.status="已跳过"; t.downloaded=t.total=target.stat().st_size
-        elif part.exists(): t.downloaded=part.stat().st_size
-        tasks.append(t)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise ValueError("任务清单无法读取或 JSON 已损坏：{}".format(exc)) from exc
+    if not isinstance(data, list):
+        raise ValueError("任务清单格式错误：根节点必须是任务数组")
+
+    tasks = []
+    for index, item in enumerate(data, start=1):
+        if not isinstance(item, dict):
+            raise ValueError("任务清单第 {} 项不是对象".format(index))
+        url, output = item.get("url"), item.get("output")
+        headers = item.get("headers", {})
+        if not isinstance(url, str) or not url.startswith(("http://", "https://")):
+            raise ValueError("任务清单第 {} 项 URL 无效".format(index))
+        if not isinstance(output, str) or not output.strip():
+            raise ValueError("任务清单第 {} 项输出路径无效".format(index))
+        if not isinstance(headers, dict) or not all(
+            isinstance(key, str) and isinstance(value, str) for key, value in headers.items()
+        ):
+            raise ValueError("任务清单第 {} 项请求头格式无效".format(index))
+
+        task = Task(url, output, headers, error=_safe_error(item.get("error", "")))
+        target = Path(task.output)
+        part = Path(task.output + ".part")
+        if target.exists():
+            task.status = "已跳过"
+            task.downloaded = task.total = target.stat().st_size
+        elif part.exists():
+            task.downloaded = part.stat().st_size
+        tasks.append(task)
     return tasks
 
-def run(tasks,jobs,retries,timeout):
-    with ThreadPoolExecutor(max_workers=jobs) as pool:
-        futures=[pool.submit(download,t,retries,timeout) for t in tasks]
-        with Live(table(tasks,jobs),console=console,refresh_per_second=4) as live:
-            while any(not f.done() for f in futures):
-                time.sleep(.25); live.update(table(tasks,jobs))
-    console.print(f"\n完成 {sum(t.status=='已完成' for t in tasks)} · 跳过 {sum(t.status=='已跳过' for t in tasks)} · 失败 {sum(t.status=='下载失败' for t in tasks)}")
+
+def validate_unique_outputs(tasks):
+    seen = {}
+    for task in tasks:
+        normalized = os.path.normcase(str(Path(task.output).expanduser().resolve()))
+        if normalized in seen:
+            raise ValueError(
+                "检测到多个任务指向同一目标文件，已阻止启动以避免覆盖：{}（任务 {} 与当前任务）".format(
+                    task.output, seen[normalized]
+                )
+            )
+        seen[normalized] = len(seen) + 1
+
+def run(tasks, jobs, retries, timeout):
+    stop_event = Event()
+    pool = ThreadPoolExecutor(max_workers=jobs)
+    futures = [pool.submit(download, task, retries, timeout, stop_event) for task in tasks]
+    try:
+        with Live(table(tasks, jobs), console=console, refresh_per_second=4) as live:
+            while any(not future.done() for future in futures):
+                time.sleep(0.25)
+                live.update(table(tasks, jobs))
+    except KeyboardInterrupt:
+        stop_event.set()
+        for future in futures:
+            future.cancel()
+        raise
+    finally:
+        pool.shutdown(wait=True, cancel_futures=True)
+        for task, future in zip(tasks, futures):
+            if future.cancelled() and task.status == "等待中":
+                task.status = "已取消"
+    console.print(
+        "\n完成 {} · 跳过 {} · 失败 {} · 中断/取消 {}".format(
+            sum(task.status == "已完成" for task in tasks),
+            sum(task.status == "已跳过" for task in tasks),
+            sum(task.status == "下载失败" for task in tasks),
+            sum(task.status in ("已中断", "已取消") for task in tasks),
+        )
+    )
 
 def main():
     ap = argparse.ArgumentParser(
-        description="FetchFlow CLI 2.1.4 - 手动指定下载目录，直接输入 URL 或粘贴 curl 命令"
+        description="FetchFlow CLI 2.1.5 - 稳定性增强的批量命令行下载器"
     )
     ap.add_argument("-o", "--output-dir", default=None, help="下载目录；不指定时启动后手动输入")
     ap.add_argument("-j", "--jobs", type=int, default=5)
@@ -323,7 +454,7 @@ def main():
     ap.add_argument("--timeout", type=int, default=30)
     ap.add_argument("--manifest", default=".fetchflow-tasks.json")
     ap.add_argument("--resume", action="store_true")
-    ap.add_argument("--version", action="version", version="FetchFlow CLI 2.1.4")
+    ap.add_argument("--version", action="version", version="FetchFlow CLI 2.1.5")
     a = ap.parse_args()
 
     if not 1 <= a.jobs <= 64 or a.retries < 0 or a.timeout <= 0:
@@ -334,7 +465,10 @@ def main():
     if a.resume:
         if not manifest.exists():
             ap.error(f"任务清单不存在：{manifest}")
-        tasks = restore(manifest)
+        try:
+            tasks = restore(manifest)
+        except ValueError as exc:
+            ap.error(str(exc))
         console.print(f"[cyan]恢复 {len(tasks)} 个任务[/cyan]")
     else:
         console.print("[bold cyan]FetchFlow CLI 2.1.4[/bold cyan]")
@@ -397,6 +531,12 @@ def main():
 
     if not tasks:
         console.print("[yellow]没有识别到下载任务。[/yellow]")
+        return
+
+    try:
+        validate_unique_outputs(tasks)
+    except ValueError as exc:
+        console.print(f"[bold red]任务检查失败：{exc}[/bold red]")
         return
 
     console.print(f"[bold green]已识别 {len(tasks)} 个下载任务[/bold green]")
