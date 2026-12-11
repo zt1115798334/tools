@@ -369,10 +369,10 @@ def load_checksum_file(path):
         line = line.strip()
         if not line or line.startswith("#"):
             continue
-        match = re.fullmatch(r"([0-9a-fA-F]{32}|[0-9a-fA-F]{64})\\s+(.+)", line)
-        if not match:
+        parts = line.split(None, 1)
+        if len(parts) != 2 or not re.fullmatch(r"([0-9a-fA-F]{32}|[0-9a-fA-F]{64})", parts[0]):
             raise ValueError("校验文件第 {} 行格式无效，应为 MD5/SHA256 摘要和文件名".format(number))
-        digest, filename = match.groups()
+        digest, filename = parts
         filename = filename.lstrip("*").replace(chr(92), "/").rsplit("/", 1)[-1]
         algorithm = "md5" if len(digest) == 32 else "sha256"
         if filename in checksums:
