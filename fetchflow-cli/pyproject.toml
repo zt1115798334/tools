@@ -1,6 +1,6 @@
 [project]
 name = "fetchflow-cli"
-version = "2.1.2"
+version = "2.1.3"
 description = "Concurrent command-line downloader"
 requires-python = ">=3.10"
 dependencies = ["requests>=2.32.0", "rich>=13.9.0"]
